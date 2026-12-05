@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="tr" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta id="themeColorMeta" name="theme-color" content="#0a0b0f" />
+  <title>RefBoard</title>
+  <link rel="icon" type="image/x-icon" href="/favicon.ico" />
+  <link rel="manifest" href="/static/manifest.json" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <!-- BOOT LOADING SPLASH SCREEN (#2) -->
+  <div id="bootSplash" class="boot-splash">
+    <div class="boot-splash-card">
+      <div class="boot-logo">
+        <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+          <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+          <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+          <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+        </svg>
+      </div>
+      <div class="boot-title">RefBoard</div>
+      <div class="boot-bar"><div class="boot-bar-fill"></div></div>
+    </div>
+  </div>
+
+  <div class="app-shell">
+
+    <!-- OFFLINE CONNECTION BANNER (Shown only when server is disconnected!) -->
+    <div id="offlineBanner" class="offline-banner hidden">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+      <span>Sunucuya bağlı değil — değişiklikler kaydedilemiyor</span>
+    </div>
+
+    <!-- AGENT AT WORK (shown while an AI agent drives the board through the CLI) -->
+    <div id="agentBanner" class="agent-banner hidden" title="">
+      <span class="agent-dot live"></span>
+      <span id="agentBannerText">Ajan çalışıyor</span>
+    </div>
+
+    <!-- UPDATE READY (installed copies; the launcher installs it on restart) -->
+    <button id="updatePill" type="button" class="update-pill hidden" title="Yeni sürüm indirildi. Yeniden başlatınca kurulur; panoların ve görsellerin olduğu gibi kalır.">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12"/><polyline points="7 10 12 15 17 10"/><path d="M5 21h14"/></svg>
+      <span id="updatePillText">Güncelleme hazır</span>
+      <b>Yeniden başlat</b>
+    </button>
+
+    <!-- TOP-LEFT FLOATING BAR (Status dot cleanly integrated on Brand Icon!) -->
+    <div class="float-bar float-top-left">
+      <div class="brand-mark">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="3" width="7" height="7" rx="1.5"/>
+          <rect x="14" y="3" width="7" height="7" rx="1.5"/>
+          <rect x="14" y="14" width="7" height="7" rx="1.5"/>
+          <rect x="3" y="14" width="7" height="7" rx="1.5"/>
+        </svg>
+        <span id="connDot" class="conn-dot online"></span>
+      </div>
+
+      <div class="popover-anchor" style="flex:1;min-width:0">
+        <button id="btnProjectSwitcher" class="pill-btn pill-title" type="button">
+          <span id="activeProjectName">Yükleniyor…</span>
+          <svg class="chev" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
+        <div id="projectPopover" class="popover-panel hidden">
+          <div class="popover-head">
+            <span class="popover-label">Projeler</span>
+            <button id="btnNewProject" class="icon-btn-sm btn-blue" type="button" aria-label="Yeni Proje" style="color:#fff">
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+            </button>
+          </div>
+          <div id="projectList" class="popover-list"></div>
+        </div>
+      </div>
+
+      <div class="bar-sep"></div>
+
+      <div class="popover-anchor">
+        <button id="btnFrameJump" class="icon-btn" type="button" title="Çerçeveler" aria-label="Çerçeveler">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
+        </button>
+        <div id="frameJumpPopover" class="popover-panel popover-side-right hidden">
+          <div class="popover-head"><span class="popover-label">Çerçeveler</span></div>
+          <div id="frameJumpList" class="popover-list"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TOP-RIGHT FLOATING BAR: PINTEREST-RED IMPORT, EXPORT, 3-DOT MENU -->
+    <div class="float-bar float-top-right">
+      <button id="btnOpenImport" class="icon-btn btn-pinterest" type="button" aria-label="İçe Aktar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+      </button>
+
+      <button id="btnExportMenu" class="icon-btn" type="button" aria-label="Dışa Aktar">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
+      </button>
+
+      <div class="popover-anchor">
+        <button id="btnBoardMenu" class="icon-btn" type="button" aria-label="Menü">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="5" r="1.4" fill="currentColor"/><circle cx="12" cy="12" r="1.4" fill="currentColor"/><circle cx="12" cy="19" r="1.4" fill="currentColor"/></svg>
+        </button>
+        <div id="boardMenuPopover" class="popover-panel popover-right popover-wide hidden">
+          <div class="popover-head"><span class="popover-label">Pano</span></div>
+          <div id="boardStatsMini" class="mini-stats"></div>
+          <div class="popover-sep"></div>
+          <button id="btnOpenHistoryModal" class="popover-item" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+            Geçmiş &amp; Yedekler
+          </button>
+          <button id="btnOpenAgentModal" class="popover-item" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+            Ajanlar
+            <span id="agentMenuDot" class="agent-dot" title=""></span>
+          </button>
+          <button id="btnToggleTheme" class="popover-item" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
+            <span id="themeToggleLabel">Açık Tema</span>
+          </button>
+          <div class="popover-sep"></div>
+          <div class="popover-shortcuts">
+            <div class="sc-title">Kısayollar</div>
+            <div class="sc-row"><span>Kaydır</span><span><kbd>Orta</kbd> / <kbd>Sağ</kbd> / <kbd>Space</kbd></span></div>
+            <div class="sc-row"><span>Seçili Menü</span><kbd>Sağ Tık</kbd></div>
+            <div class="sc-row"><span>Serbest Boyut</span><kbd>Shift + Köşe</kbd></div>
+            <div class="sc-row"><span>Sığdır / Diz</span><span><kbd>F</kbd> / <kbd>P</kbd></span></div>
+            <div class="sc-row"><span>Geri / İleri</span><span><kbd>Ctrl+Z</kbd> / <kbd>Y</kbd></span></div>
+            <div class="sc-row"><span>Kütüphane</span><kbd>Tab</kbd></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- REOPEN BUTTON WHEN LEFT DRAWER IS COLLAPSED (Matches < collapse chevron!) -->
+    <button id="btnReopenLeft" class="drawer-reopen-btn hidden" type="button" title="Kütüphaneyi Aç (Tab)" aria-label="Kütüphaneyi Aç">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+    </button>
+
+    <!-- RESIZABLE LEFT ASSET DRAWER -->
+    <div id="leftDrawerWrap" class="left-drawer-wrap">
+      <aside id="leftSidebar" class="asset-drawer">
+        <div class="drawer-head">
+          <div class="drawer-title-row">
+            <div class="drawer-title-left">
+              <h3>Kütüphane</h3>
+              <span id="assetCountBadge" class="count-pill">0</span>
+            </div>
+            <button id="btnCollapseLeft" class="icon-btn-sm" type="button" aria-label="Kapat">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+            </button>
+          </div>
+          <div class="search-wrap">
+            <svg class="search-ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+            <input id="assetSearch" type="search" class="search-input" placeholder="Ara…" />
+          </div>
+          <div id="assetFilterRow" class="filter-row">
+            <button class="seg-chip active" data-filter="all" type="button">Tümü</button>
+            <button class="seg-chip" data-filter="unused" type="button">Panoda Yok</button>
+          </div>
+        </div>
+
+        <div id="assetGrid" class="asset-grid"></div>
+      </aside>
+      <!-- OUTER RESIZER: never overlaps the scrollbar inside asset-grid! (#1) -->
+      <div id="drawerResizer" class="drawer-resizer"></div>
+    </div>
+
+    <!-- INFINITE CANVAS -->
+    <main id="canvasViewport" class="canvas-viewport" tabindex="0">
+      <div id="canvasWorld" class="canvas-world">
+        <div id="framesLayer" class="layer"></div>
+        <svg id="arrowsLayer" class="arrows-layer"></svg>
+        <div id="itemsLayer" class="layer"></div>
+        <div id="notesLayer" class="layer"></div>
+      </div>
+
+      <div id="marqueeBox" class="marquee-box hidden"></div>
+
+      <!-- NON-BLOCKING TOP DROP BANNER + LIVE CURSOR GHOST -->
+      <div id="dropBanner" class="drop-banner hidden">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+        <span>Bırakarak doğrudan işaretli konuma ekle</span>
+      </div>
+      <div id="dropGhost" class="drop-ghost hidden"></div>
+    </main>
+
+    <!-- FLOATING TOP-CENTER BULK SELECTION BAR (#4: Larger & clearer) -->
+    <div id="assetBulkBar" class="float-bar bulk-float hidden">
+      <span id="assetSelCount" class="bulk-count">0 seçili</span>
+      <button id="btnPlaceSelectedAssets" class="pill-btn pill-blue bulk-add-btn" type="button">Panoya Ekle</button>
+      <button id="btnClearAssetSel" class="icon-btn" type="button" title="Seçimi Temizle">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+
+    <!-- BOTTOM-CENTER FLOATING ICON-ONLY DOCK (All buttons with clear tooltips! #7) -->
+    <div class="float-bar float-bottom-center">
+      <button id="btnAddFrame" class="icon-btn" type="button" title="Çerçeve Ekle" aria-label="Çerçeve Ekle">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><line x1="3" y1="9" x2="21" y2="9"/></svg>
+      </button>
+
+      <button id="btnAddNote" class="icon-btn" type="button" title="Not Ekle" aria-label="Not Ekle">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V8.5L15.5 3z"/><polyline points="14 3 14 9 21 9"/></svg>
+      </button>
+
+      <div class="bar-sep"></div>
+
+      <button id="btnPackSel" class="icon-btn" type="button" title="Seçileni Diz (P)" aria-label="Seçileni Diz">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      </button>
+
+      <button id="btnGrayscaleAll" class="icon-btn" type="button" title="Tümünü Gri Ton Gör (G)" aria-label="Tümünü Gri Ton Gör">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18z" fill="currentColor"/></svg>
+      </button>
+
+      <div class="bar-sep"></div>
+
+      <button id="btnUndo" class="icon-btn" type="button" title="Geri Al (Ctrl+Z)" aria-label="Geri Al">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/></svg>
+      </button>
+      <button id="btnRedo" class="icon-btn" type="button" title="Yinele (Ctrl+Y)" aria-label="Yinele">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 14 20 9 15 4"/><path d="M4 20v-7a4 4 0 0 1 4-4h12"/></svg>
+      </button>
+    </div>
+
+    <!-- BOTTOM-RIGHT FLOATING ZOOM HUD -->
+    <div class="float-bar float-bottom-right">
+      <button id="btnZoomOut" class="icon-btn-sm" type="button" title="Uzaklaş" aria-label="Uzaklaş">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+      <button id="btnZoomReset" class="zoom-pct-btn" type="button" title="Yakınlaştırma Oranını Yaz (7%–800%)"><span id="zoomLabel">100%</span></button>
+      <button id="btnZoomIn" class="icon-btn-sm" type="button" title="Yaklaş" aria-label="Yaklaş">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+      </button>
+      <div class="bar-sep"></div>
+      <button id="btnFitAll" class="icon-btn-sm" type="button" title="Tümünü Sığdır (F)" aria-label="Tümünü Sığdır">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15 3h6v6"/><path d="M9 21H3v-6"/><path d="M21 3l-7 7"/><path d="M3 21l7-7"/></svg>
+      </button>
+    </div>
+  </div>
+
+  <!-- VERTICAL RIGHT-CLICK CONTEXT MENU (#6!) -->
+  <div id="contextMenu" class="context-menu hidden"></div>
+
+  <!-- SINGLE NON-STACKING TOAST CONTAINER (#5!) -->
+  <div id="toastContainer" class="toast-container"></div>
+
+  <!-- MODAL: IMPORT (URL + Local File Picker in one place! #7) -->
+  <div id="importModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>İçe Aktar</h3>
+        <button class="icon-btn modal-close" data-close="importModal" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="muted">Pinterest pano linki, tekil pin (<code>pin.it</code> dahil), görsel URL'si yapıştır veya bilgisayardan dosya seç.</p>
+        <div class="field">
+          <label>Bağlantı (URL)</label>
+          <input id="importUrlInput" type="text" class="input-ctrl" placeholder="https://tr.pinterest.com/kullanici/pano/" />
+          <div id="importUrlType" class="url-type-hint"></div>
+        </div>
+        <div class="field">
+          <label>Bilgisayardan Yükle</label>
+          <label class="file-pick-box">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span>Dosyalardan Görsel Seç…</span>
+            <input id="fileUploadInput" type="file" accept="image/*" multiple hidden />
+          </label>
+        </div>
+        <div id="importProgressWrap" class="progress-wrap hidden">
+          <div class="progress-bar-bg"><div id="importProgressFill" class="progress-bar-fill" style="width: 0%"></div></div>
+          <div id="importProgressText" class="progress-text">Başlatılıyor…</div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <label class="check-inline">
+          <input id="importPlaceOnBoard" type="checkbox" checked />
+          <span class="check-box">
+            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+          </span>
+          <span class="check-label">Panoya da ekle</span>
+        </label>
+        <div style="flex:1"></div>
+        <button id="btnStartImport" class="pill-btn pill-pinterest" type="button">İçe Aktar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- UNIFIED EXPORT MODAL (Two cleanly grouped Orion cards! #4 & #5) -->
+  <div id="exportFolderModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Dışa Aktar</h3>
+        <button class="icon-btn modal-close" data-close="exportFolderModal" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="export-section-card">
+          <div class="export-sec-head">
+            <span class="export-sec-title">Görsel Olarak İndir</span>
+            <span class="export-sec-sub">Tüm panoyu her çerçevenin kendi saydamlık ayarıyla yüksek çözünürlüklü PNG olarak kaydeder</span>
+          </div>
+          <button id="btnExportFullPng" class="file-pick-box" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span>Tam Panoyu PNG İndir</span>
+          </button>
+        </div>
+
+        <div class="modal-divider">veya</div>
+
+        <div class="export-section-card">
+          <div class="export-sec-head">
+            <span class="export-sec-title">Klasör Paketi Olarak Dışa Aktar</span>
+            <span class="export-sec-sub">Her çerçeve için ayrı klasör, not dosyası ve transparan kolaj oluşturur</span>
+          </div>
+          <div class="path-picker-row">
+            <input id="exportDirInput" type="text" class="input-ctrl" placeholder="Hedef klasör yolu…" />
+            <button id="btnBrowseExportDir" class="pill-btn pill-outline" type="button">Klasör Seç…</button>
+          </div>
+          <button id="btnConfirmExportFolders" class="pill-btn pill-blue" style="width:100%;justify-content:center" type="button">Klasörlere Dışa Aktar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: FRAME SETTINGS -->
+  <div id="frameModal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Çerçeve Ayarları</h3>
+        <button class="icon-btn modal-close" data-close="frameModal" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>Başlık</label>
+          <input id="fmTitleInput" type="text" class="input-ctrl" />
+        </div>
+        <div class="field">
+          <label>Alt Bilgi / Not</label>
+          <textarea id="fmSubInput" class="textarea-ctrl"></textarea>
+        </div>
+        <div class="field">
+          <label>Kenar Rengi</label>
+          <div id="fmColorGrid" class="color-grid"></div>
+        </div>
+        <div class="field">
+          <label>Arka Plan Saydamlığı (<span id="fmBgOpacityVal">100</span>%)</label>
+          <input id="fmBgOpacityInput" type="range" min="0" max="1" step="0.05" value="1" />
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="fmDeleteBtn" class="icon-btn btn-danger-ico" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/></svg>
+        </button>
+        <div style="flex:1"></div>
+        <button id="fmSaveBtn" class="pill-btn pill-blue" type="button">Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: IMAGE NOTE EDITOR -->
+  <div id="imageNoteModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3>Görsel Notu</h3>
+        <button class="icon-btn modal-close" data-close="imageNoteModal" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <textarea id="inmTextarea" class="textarea-ctrl" style="min-height:96px" placeholder="Bundan ne alıyorum? (biçim, renk, ışık, ölçek…)"></textarea>
+      </div>
+      <div class="modal-footer">
+        <button id="inmSaveBtn" class="pill-btn pill-blue" type="button">Kaydet</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: HISTORY & BACKUPS (Clean Cool Blue/Neutral, Clear Buttons! #8) -->
+  <div id="historyModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-wide">
+      <div class="modal-header">
+        <h3>Geçmiş &amp; Yedekler</h3>
+        <button class="icon-btn modal-close" data-close="historyModal" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <div class="hist-tabs">
+          <button id="tabHistory" class="hist-tab active" type="button">İşlem Geçmişi</button>
+          <button id="tabBackups" class="hist-tab" type="button">Yedekler</button>
+          <div style="flex:1"></div>
+          <div class="backup-create-row">
+            <input id="backupLabelInput" class="input-ctrl" style="height:30px;width:168px" placeholder="Yedek adı…" />
+            <button id="btnCreateBackup" class="pill-btn pill-blue" style="height:30px;padding:0 12px" type="button">Yedek Al</button>
+          </div>
+        </div>
+        <div id="historyList" class="hist-list"></div>
+        <div id="backupsList" class="hist-list hidden"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: AGENT / CLI CONNECTION -->
+  <div id="agentModal" class="modal-backdrop hidden">
+    <div class="modal-card agent-card">
+      <div class="modal-header">
+        <div class="modal-titles">
+          <h3>Ajanlar</h3>
+        </div>
+        <button class="icon-btn modal-close" data-close="agentModal" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body agent-body">
+        <section class="agent-sec">
+          <div id="agentList" class="agent-list"></div>
+        </section>
+
+        <section class="agent-sec">
+          <div class="copy-box">
+            <code id="agentPromptText"></code>
+            <button class="copy-icon" data-copy="agentPromptText" type="button" title="Kopyala" aria-label="Kopyala">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+            </button>
+          </div>
+        </section>
+
+        <section class="agent-sec">
+          <div id="agentSkillLine" class="agent-skill-line"></div>
+        </section>
+
+        <div id="agentServerUrl" class="agent-foot"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: PROJECT CREATE / MANAGE -->
+  <div id="projectModal" class="modal-backdrop hidden">
+    <div class="modal-card project-card">
+      <div class="modal-header">
+        <div class="modal-titles">
+          <h3 id="projectModalTitle">Yeni Proje</h3>
+          <div id="projectModalMeta" class="modal-meta"></div>
+        </div>
+        <button class="icon-btn modal-close" data-close="projectModal" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body project-body">
+        <div class="field">
+          <label class="field-label" for="projectNameInput">Proje adı</label>
+          <input id="projectNameInput" type="text" class="input-ctrl input-box" maxlength="120" placeholder="Örn: Kirke — Bölüm 2 (Aiaia)" />
+        </div>
+        <div class="field">
+          <label class="field-label" for="projectDescInput">Açıklama <span class="field-hint">isteğe bağlı</span></label>
+          <textarea id="projectDescInput" class="textarea-ctrl input-box project-desc" rows="3" placeholder="Bu pano ne için? Kısa bir not…"></textarea>
+        </div>
+        <div id="projectTemplateField" class="field">
+          <label class="field-label" for="projectTemplateSelect">Şablon</label>
+          <select id="projectTemplateSelect" class="select-full input-box">
+            <option value="blank">Boş Pano</option>
+            <option value="kirke">Kirke Bölüm 1 Mekân Şablonu</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btnDeleteProject" class="pill-btn pill-danger-ghost hidden" type="button">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>
+          Projeyi Sil
+        </button>
+        <div style="flex:1"></div>
+        <span id="projectSaveStatus" class="save-status"></span>
+        <button id="btnSaveProjectModal" class="pill-btn pill-blue" type="button">Oluştur</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- IN-APP CONFIRM / INPUT DIALOG -->
+  <div id="dialogModal" class="modal-backdrop hidden">
+    <div class="modal-card modal-sm">
+      <div class="modal-header">
+        <h3 id="dialogTitle">Onay</h3>
+        <button id="dialogCloseX" class="icon-btn" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="dialogMessage" class="muted" style="font-size:13px;color:var(--text)"></p>
+        <input id="dialogInput" type="text" class="input-ctrl hidden" />
+      </div>
+      <div class="modal-footer">
+        <button id="dialogExtraBtn" class="pill-btn pill-danger hidden" type="button">Sil</button>
+        <div style="flex:1"></div>
+        <button id="dialogOkBtn" class="pill-btn pill-blue" type="button">Tamam</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- LIGHTBOX MODAL -->
+  <div id="lightboxModal" class="lightbox-backdrop hidden">
+    <div class="lightbox-shell">
+      <div class="lightbox-topbar">
+        <div class="lightbox-title" id="lbTitle">Görsel</div>
+        <div class="lightbox-actions">
+          <button id="lbPrimaryBtn" class="pill-btn" type="button" title="Ana Referans">★</button>
+          <a id="lbSourceLink" class="pill-btn hidden" target="_blank" rel="noopener" title="Kaynak Bağlantı">↗</a>
+          <button id="lbCloseBtn" class="icon-btn" type="button">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="lightbox-main">
+        <button id="lbPrevBtn" class="lb-nav lb-prev" type="button">‹</button>
+        <img id="lbImage" src="" alt="" />
+        <button id="lbNextBtn" class="lb-nav lb-next" type="button">›</button>
+      </div>
+      <div class="lightbox-bottom">
+        <input id="lbNoteInput" type="text" class="input-ctrl" placeholder="Bundan ne alıyorum? (biçim, renk, ışık, ölçek…)" />
+        <select id="lbMoveFrameSelect" class="select-full" style="max-width:220px">
+          <option value="">Çerçeveye Gönder…</option>
+        </select>
+        <span id="lbMeta" class="muted" style="white-space:nowrap"></span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // If startup crashes, say so on the splash instead of spinning forever.
+    window.addEventListener("error", function (e) {
+      var s = document.getElementById("bootSplash");
+      if (!s || s.classList.contains("done") || document.getElementById("bootError")) return;
+      var d = document.createElement("div");
+      d.id = "bootError";
+      d.style.cssText = "margin-top:14px;max-width:420px;font:12px system-ui;color:#f87171;text-align:center";
+      d.textContent = "Başlatma hatası: " + (e.message || "bilinmeyen") + " ";
+      var b = document.createElement("button");
+      b.textContent = "Yeniden yükle";
+      b.style.cssText = "margin-left:6px;padding:3px 10px;border-radius:6px;border:1px solid #444;background:#1a1c22;color:#ddd;cursor:pointer";
+      b.onclick = function () { location.reload(); };
+      d.appendChild(b);
+      s.querySelector(".boot-splash-card").appendChild(d);
+    });
+  </script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

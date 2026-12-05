@@ -1,0 +1,17 @@
+# user data and outputs
+data/
+exports/
+
+# build outputs
+dist/
+.release-cache/
+RefBoard.exe
+RefBoard.old.exe
+RefBoard.new.exe
+*.old
+
+# local
+__pycache__/
+*.pyc
+*.lnk
+*.log
