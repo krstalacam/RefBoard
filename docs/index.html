@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RefBoard · Referans panon</title>
+  <meta name="description" content="RefBoard: görselleri sürükle-bırak ya da Pinterest'ten al, çerçeve, not ve oklarla düzenle. Windows için ücretsiz, yerel referans panosu.">
+  <link rel="icon" href="favicon.ico">
+  <style>
+    :root {
+      --bg: #0b0d12; --surface: #12151c; --surface-2: #181c25; --border: #262b38;
+      --text: #e8eaf2; --muted: #8c93a6; --blue: #3b82f6; --violet: #8b5cf6; --green: #4ade80;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0; background: var(--bg); color: var(--text);
+      font: 16px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif;
+      background-image: radial-gradient(circle at 1px 1px, rgba(255,255,255,0.045) 1px, transparent 0);
+      background-size: 22px 22px;
+    }
+    a { color: inherit; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+
+    nav { display: flex; align-items: center; justify-content: space-between; padding: 22px 0; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; text-decoration: none; }
+    .brand img { width: 30px; height: 30px; border-radius: 8px; }
+    .nav-links { display: flex; gap: 6px; }
+    .nav-links a { text-decoration: none; color: var(--muted); font-size: 14px; padding: 7px 12px; border-radius: 9px; }
+    .nav-links a:hover { color: var(--text); background: var(--surface-2); }
+
+    .hero { text-align: center; padding: 56px 0 36px; }
+    .hero img.logo { width: 76px; height: 76px; border-radius: 18px; box-shadow: 0 10px 40px rgba(59,130,246,0.25); }
+    h1 { font-size: clamp(34px, 5vw, 54px); line-height: 1.1; margin: 22px 0 14px; letter-spacing: -0.02em; }
+    h1 span { background: linear-gradient(90deg, var(--blue), var(--violet)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .lead { color: var(--muted); font-size: 18px; max-width: 620px; margin: 0 auto; }
+
+    .install { max-width: 760px; margin: 38px auto 0; text-align: left; }
+    .install-box {
+      display: flex; align-items: center; gap: 12px; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 16px 16px 16px 20px; box-shadow: 0 20px 60px rgba(0,0,0,0.35);
+    }
+    .install-box code { flex: 1; min-width: 0; font: 14px/1.5 ui-monospace, Consolas, monospace; color: #c7d2fe; overflow-x: auto; white-space: nowrap; }
+    .install-box code .k { color: #a78bfa; }
+    .copy {
+      flex-shrink: 0; border: 0; border-radius: 10px; padding: 9px 16px; cursor: pointer; font: 600 13px "Segoe UI", sans-serif;
+      color: #fff; background: linear-gradient(90deg, var(--blue), var(--violet));
+    }
+    .copy:hover { filter: brightness(1.12); }
+    .copy.done { background: #16a34a; }
+    .install-note { display: flex; flex-wrap: wrap; gap: 8px 18px; justify-content: center; margin-top: 14px; color: var(--muted); font-size: 13.5px; }
+    .install-note span::before { content: "✓ "; color: var(--green); }
+    .how { color: var(--muted); font-size: 14px; text-align: center; margin-top: 10px; }
+    .how kbd { font: 12px ui-monospace, Consolas, monospace; background: var(--surface-2); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px; color: var(--text); }
+
+    .shot { margin: 56px auto 0; max-width: 1080px; border-radius: 16px; overflow: hidden; border: 1px solid var(--border);
+            box-shadow: 0 30px 90px rgba(0,0,0,0.55), 0 0 0 1px rgba(255,255,255,0.02); }
+    .shot img { display: block; width: 100%; height: auto; }
+
+    section { padding: 72px 0 0; }
+    h2 { font-size: 28px; margin: 0 0 8px; letter-spacing: -0.01em; }
+    .sub { color: var(--muted); margin: 0 0 28px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 14px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; }
+    .card h3 { margin: 0 0 6px; font-size: 16px; display: flex; align-items: center; gap: 9px; }
+    .card p { margin: 0; color: var(--muted); font-size: 14.5px; }
+    .ico { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; font-size: 16px;
+           background: linear-gradient(135deg, rgba(59,130,246,0.18), rgba(139,92,246,0.18)); }
+
+    .agents { display: grid; grid-template-columns: 1.1fr 1fr; gap: 18px; align-items: stretch; }
+    .agents .card p + p { margin-top: 10px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+    .chip { border: 1px solid rgba(74,222,128,0.35); background: rgba(74,222,128,0.08); color: #bbf7d0; border-radius: 99px; padding: 3px 12px; font-size: 13px; font-weight: 600; }
+    .term { background: #07080c; border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; font: 13px/1.7 ui-monospace, Consolas, monospace; color: #cbd5e1; }
+    .term .c { color: #64748b; }
+    .term .u { color: #93c5fd; }
+
+    footer { margin-top: 80px; padding: 28px 0 40px; border-top: 1px solid var(--border); color: var(--muted); font-size: 14px;
+             display: flex; flex-wrap: wrap; gap: 10px 24px; justify-content: space-between; }
+    footer a { text-decoration: none; }
+    footer a:hover { color: var(--text); }
+
+    @media (max-width: 760px) {
+      .agents { grid-template-columns: 1fr; }
+      .install-box { flex-direction: column; align-items: stretch; }
+      .install-box code { white-space: normal; word-break: break-all; }
+      .nav-links a.hide-sm { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <nav>
+      <a class="brand" href="#"><img src="logo.png" alt="">RefBoard</a>
+      <div class="nav-links">
+        <a class="hide-sm" href="#ozellikler">Özellikler</a>
+        <a class="hide-sm" href="#ajanlar">Yapay zekâ ajanları</a>
+        <a href="https://github.com/krstalacam/RefBoard" target="_blank" rel="noopener">GitHub</a>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <img class="logo" src="logo.png" alt="RefBoard">
+      <h1>Referanslarını <span>tek panoda</span> topla</h1>
+      <p class="lead">Görselleri sürükle-bırak ya da Pinterest'ten al; çerçeve, not ve oklarla düzenle.
+        Her şey kendi bilgisayarında durur.</p>
+
+      <div class="install">
+        <div class="install-box">
+          <code id="cmd"><span class="k">powershell</span> -c "iex(irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1)"</code>
+          <button class="copy" id="copy" type="button">Kopyala</button>
+        </div>
+        <p class="how">Windows'ta <kbd>cmd</kbd> ya da <kbd>PowerShell</kbd> aç, yapıştır, Enter. Kurulum penceresi açılır.</p>
+        <div class="install-note">
+          <span>Windows 10 / 11</span><span>Yönetici izni gerekmez</span><span>Python kurulumla gelir</span><span>Kendini günceller</span>
+        </div>
+      </div>
+    </header>
+
+    <div class="shot"><img src="screenshot.png" alt="RefBoard ekranı: kütüphane, çerçeve içinde görseller ve notlar" loading="lazy"></div>
+
+    <section id="ozellikler">
+      <h2>Neler yapabilirsin?</h2>
+      <p class="sub">PureRef'in sadeliği, Figma'nın düzeni.</p>
+      <div class="grid">
+        <div class="card"><h3><span class="ico">📥</span>İçe aktar</h3>
+          <p>Pinterest pano ya da pin linki, görsel adresi, sürükle-bırak veya <b>Ctrl+V</b>. Görseller yerel kütüphanede durur, projeler arasında tekrar kullanılır.</p></div>
+        <div class="card"><h3><span class="ico">🗂️</span>Düzenle</h3>
+          <p>Çerçeveler, notlar ve oklar. Tekerlekle %7–800 yakınlaş, orta tuş ya da Space ile kaydır; <b>P</b> ızgaraya dizer, <b>G</b> gri tona çevirir.</p></div>
+        <div class="card"><h3><span class="ico">↩️</span>Geçmiş</h3>
+          <p>Her değişiklik geri alınabilir, yedekler otomatik. Ajanların yaptığı işler de adlarıyla geçmişte görünür.</p></div>
+        <div class="card"><h3><span class="ico">🖼️</span>Dışa aktar</h3>
+          <p>Tüm pano ya da tek çerçeve için yüksek çözünürlüklü PNG; Blender ve Unity için klasörlere dışa aktarma.</p></div>
+        <div class="card"><h3><span class="ico">🔄</span>Kendini günceller</h3>
+          <p>Yeni sürüm arka planda iner; bir sonraki açılışta kurulur. Açılmazsa önceki sürüme döner, panolarına dokunmaz.</p></div>
+        <div class="card"><h3><span class="ico">📁</span>İstediğin yerde</h3>
+          <p>İstediğin sürücüye kur; sonra <b>Hakkında → Taşı</b> ile panoların ve görsellerinle birlikte başka bir yere taşı.</p></div>
+      </div>
+    </section>
+
+    <section id="ajanlar">
+      <h2>Yapay zekâ ajanlarıyla birlikte</h2>
+      <p class="sub">Claude ya da Gemini'ye "RefBoard'da şu panoyu düzenle" de, gerisini o yapsın.</p>
+      <div class="agents">
+        <div class="card">
+          <p>RefBoard, bilgisayarındaki ajanlara kendi skill'ini <b>kendiliğinden</b> kurar ve günceller. Ajan bir panoda çalışırken
+            ekranda kimin çalıştığı görünür; iş bitince yazı kaybolur.</p>
+          <p>Listede olmayan bir ajan da tek komutla kendini tanıtabilir. Bir ajan bir projeyi düzenlerken proje ona ayrılır,
+            başka bir ajan aynı anda üstüne yazamaz.</p>
+          <div class="chips"><span class="chip">Claude</span><span class="chip">Gemini</span><span class="chip">Codex</span><span class="chip">Kiro</span></div>
+        </div>
+        <div class="term">
+          <span class="c"># ajan böyle konuşur (refboard_cli.py)</span><br>
+          projects<br>
+          frame-add -p moodboard <span class="u">"Işık referansları"</span><br>
+          pin-search -p moodboard <span class="u">"golden hour forest"</span> -n 6<br>
+          note-add -p moodboard <span class="u">"Ana renk: sıcak turuncu"</span><br>
+          view -p moodboard <span class="c"># panoya bakar</span>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span>RefBoard · Kaldırmak için: Ayarlar → Uygulamalar → RefBoard → Kaldır</span>
+      <a href="https://github.com/krstalacam/RefBoard" target="_blank" rel="noopener">github.com/krstalacam/RefBoard</a>
+    </footer>
+  </div>
+
+  <script>
+    const btn = document.getElementById("copy");
+    btn.addEventListener("click", async () => {
+      const text = document.getElementById("cmd").innerText.trim();
+      try { await navigator.clipboard.writeText(text); }
+      catch (_) {
+        const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select();
+        document.execCommand("copy"); t.remove();
+      }
+      btn.textContent = "Kopyalandı ✓"; btn.classList.add("done");
+      setTimeout(() => { btn.textContent = "Kopyala"; btn.classList.remove("done"); }, 2200);
+    });
+  </script>
+</body>
+</html>

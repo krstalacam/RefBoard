@@ -4,6 +4,8 @@
 çerçeveler, notlar ve oklarla düzenle. Claude Code, Gemini gibi yapay zekâ ajanları da panoyu
 `refboard_cli.py` üzerinden düzenleyebilir.
 
+👉 **[Web sitesi](https://krstalacam.github.io/RefBoard/)**
+
 ## Kurulum (Windows)
 **cmd** ya da **PowerShell** aç, şu satırı yapıştır (ikisinde de aynı):
 ```powershell
