@@ -1079,7 +1079,9 @@ async def _track_cli(request, call_next):
     if client.startswith("cli"):
         m = re.match(r"/api/projects/([^/]+)(/[^?]*)?", request.url.path)
         actor = client.partition(":")[2] or "agent"
-        if m:
+        # Locks are only between agents: the person (the app, or the CLI run as "user") is never locked out
+        # and never locks an agent out.
+        if m and actor != "user":
             pid, rest = m.group(1), m.group(2) or ""
             lk = _active_lock(pid)
             writes = request.method in ("POST", "PUT", "PATCH", "DELETE") and not rest.startswith("/export")
