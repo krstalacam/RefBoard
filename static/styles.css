@@ -551,6 +551,10 @@ kbd {
   align-content: start;
 }
 .asset-grid::-webkit-scrollbar { width: 5px; }
+/* While a card is dragged the scrollbar is swapped for equal padding: a native scrollbar gets no
+   dragover events, so crossing it showed the "no drop" cursor between the library and the board. */
+body.asset-dragging .asset-grid { padding-right: 9px; }
+body.asset-dragging .asset-grid::-webkit-scrollbar { width: 0; }
 .asset-grid::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
 .asset-grid.sb-active::-webkit-scrollbar-thumb { background: var(--border-strong); }
 

@@ -1302,6 +1302,7 @@
       card.addEventListener("pointerleave", () => card.classList.remove("hov"));
       card.addEventListener("dragstart", (ev) => {
         card.classList.remove("hov");
+        document.body.classList.add("asset-dragging");
         const ids =state.selectedAssetIds.has(a.id) ? Array.from(state.selectedAssetIds) : [a.id];
         ev.dataTransfer.setData("application/x-refboard-assets", JSON.stringify(ids));
         ev.dataTransfer.effectAllowed = "copy";
@@ -1324,6 +1325,7 @@
       });
       card.addEventListener("dragend", () => {
         card.classList.remove("hov");
+        document.body.classList.remove("asset-dragging");
         state.draggingAssetPreview = null;
         el.dropGhost.classList.add("hidden");
         el.dropGhost.innerHTML = "";
@@ -2859,6 +2861,7 @@
     e.preventDefault();
     dragDepth = 0;
     state.draggingAssetPreview = null;
+    document.body.classList.remove("asset-dragging");  // the card may be re-rendered before its dragend
     el.dropBanner.classList.add("hidden");
     el.dropGhost.classList.add("hidden");
     el.dropGhost.innerHTML = "";
