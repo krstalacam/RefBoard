@@ -157,17 +157,60 @@ interface IShellItem {
     void Compare();
 }
 
+[ComImport, Guid("B63EA76D-1F85-456F-A19C-48159EFA858B"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IShellItemArray {
+    void BindToHandler();
+    void GetPropertyStore();
+    void GetPropertyDescriptionList();
+    void GetAttributes();
+    void GetCount(out uint pdwNumItems);
+    void GetItemAt(uint dwIndex, out IShellItem ppsi);
+    void EnumItems();
+}
+
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+struct COMDLG_FILTERSPEC {
+    public string pszName;
+    public string pszSpec;
+}
+
 [ComImport, Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")]
 class FileOpenDialogRCW { }
+
+[ComImport, Guid("973510DB-7D7F-452B-8975-74A85828D354"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IFileDialogEvents {
+    [PreserveSig] int OnFileOk(IFileDialog pfd);
+    [PreserveSig] int OnFolderChanging(IFileDialog pfd, IShellItem psiFolder);
+    [PreserveSig] int OnFolderChange(IFileDialog pfd);
+    [PreserveSig] int OnSelectionChange(IFileDialog pfd);
+    [PreserveSig] int OnShareViolation(IFileDialog pfd, IShellItem psi, out int pResponse);
+    [PreserveSig] int OnTypeChange(IFileDialog pfd);
+    [PreserveSig] int OnOverwrite(IFileDialog pfd, IShellItem psi, out int pResponse);
+}
+
+[ComImport, Guid("e6fdd21a-163f-4975-9c8c-a69f1ba37034"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IFileDialogCustomize {
+    void EnableOpenDropDown(int dwIDCtl);
+    void AddMenu(int dwIDCtl, [MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+    void AddPushButton(int dwIDCtl, [MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+}
+
+[ComImport, Guid("36116642-D713-4b97-9B83-7484A9D00433"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IFileDialogControlEvents {
+    [PreserveSig] int OnItemSelected(IFileDialogCustomize pfdc, int dwIDCtl, int dwIDItem);
+    [PreserveSig] int OnButtonClicked(IFileDialogCustomize pfdc, int dwIDCtl);
+    [PreserveSig] int OnCheckButtonToggled(IFileDialogCustomize pfdc, int dwIDCtl, bool bChecked);
+    [PreserveSig] int OnControlActivating(IFileDialogCustomize pfdc, int dwIDCtl);
+}
 
 [ComImport, Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 interface IFileDialog {
     [PreserveSig] int Show(IntPtr parent);
-    void SetFileTypes();
-    void SetFileTypeIndex();
-    void GetFileTypeIndex();
-    void Advise();
-    void Unadvise();
+    void SetFileTypes(uint cFileTypes, [In, MarshalAs(UnmanagedType.LPArray)] COMDLG_FILTERSPEC[] rgFilterSpec);
+    void SetFileTypeIndex(uint iFileType);
+    void GetFileTypeIndex(out uint piFileType);
+    void Advise(IFileDialogEvents pfde, out uint pdwCookie);
+    void Unadvise(uint dwCookie);
     void SetOptions(uint fos);
     void GetOptions(out uint pfos);
     void SetDefaultFolder(IShellItem psi);
@@ -178,13 +221,100 @@ interface IFileDialog {
     void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
     void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
     void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
-    void SetFileNameLabel();
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
     void GetResult(out IShellItem ppsi);
+    void AddPlace(IShellItem psi, int fdap);
+    void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+    void Close([MarshalAs(UnmanagedType.Error)] int hr);
+    void SetClientGuid(ref Guid guid);
+    void ClearClientData();
+    void SetFilter(IntPtr pFilter);
+}
+
+[ComImport, Guid("D57C7288-D4AD-4768-BE02-9D969532D960"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IFileOpenDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes(uint cFileTypes, [In, MarshalAs(UnmanagedType.LPArray)] COMDLG_FILTERSPEC[] rgFilterSpec);
+    void SetFileTypeIndex(uint iFileType);
+    void GetFileTypeIndex(out uint piFileType);
+    void Advise(IFileDialogEvents pfde, out uint pdwCookie);
+    void Unadvise(uint dwCookie);
+    void SetOptions(uint fos);
+    void GetOptions(out uint pfos);
+    void SetDefaultFolder(IShellItem psi);
+    void SetFolder(IShellItem psi);
+    void GetFolder(out IShellItem ppsi);
+    void GetCurrentSelection(out IShellItem ppsi);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+    void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+    void GetResult(out IShellItem ppsi);
+    void AddPlace(IShellItem psi, int fdap);
+    void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+    void Close([MarshalAs(UnmanagedType.Error)] int hr);
+    void SetClientGuid(ref Guid guid);
+    void ClearClientData();
+    void SetFilter(IntPtr pFilter);
+    void GetResults(out IShellItemArray ppenum);
+    void GetSelectedItems(out IShellItemArray ppsai);
+}
+
+class MediaDialogEvents : IFileDialogEvents, IFileDialogControlEvents {
+    private const int E_NOTIMPL = unchecked((int)0x80004001);
+    private const uint SIGDN_FILESYSPATH = 0x80058000;
+    private readonly IFileOpenDialog dlg;
+    public string PickedFolder = null;
+
+    public MediaDialogEvents(IFileOpenDialog d) { dlg = d; }
+    public int OnFileOk(IFileDialog pfd) { return 0; }
+    public int OnFolderChanging(IFileDialog pfd, IShellItem psiFolder) { return 0; }
+    public int OnFolderChange(IFileDialog pfd) { return 0; }
+    public int OnSelectionChange(IFileDialog pfd) { return 0; }
+    public int OnShareViolation(IFileDialog pfd, IShellItem psi, out int pResponse) { pResponse = 0; return E_NOTIMPL; }
+    public int OnTypeChange(IFileDialog pfd) { return 0; }
+    public int OnOverwrite(IFileDialog pfd, IShellItem psi, out int pResponse) { pResponse = 0; return E_NOTIMPL; }
+    public int OnItemSelected(IFileDialogCustomize pfdc, int dwIDCtl, int dwIDItem) { return 0; }
+    public int OnCheckButtonToggled(IFileDialogCustomize pfdc, int dwIDCtl, bool bChecked) { return 0; }
+    public int OnControlActivating(IFileDialogCustomize pfdc, int dwIDCtl) { return 0; }
+
+    public int OnButtonClicked(IFileDialogCustomize pfdc, int dwIDCtl) {
+        if (dwIDCtl == 1001) {
+            try {
+                // If a folder is highlighted in the list, pick it; otherwise pick the currently opened folder.
+                IShellItem sel = null;
+                try { dlg.GetCurrentSelection(out sel); } catch { }
+                if (sel != null) {
+                    string sp = null;
+                    try { sel.GetDisplayName(SIGDN_FILESYSPATH, out sp); } catch { }
+                    if (!string.IsNullOrEmpty(sp) && Directory.Exists(sp)) {
+                        PickedFolder = sp;
+                    }
+                }
+                if (string.IsNullOrEmpty(PickedFolder)) {
+                    IShellItem folder = null;
+                    dlg.GetFolder(out folder);
+                    if (folder != null) {
+                        string fp = null;
+                        folder.GetDisplayName(SIGDN_FILESYSPATH, out fp);
+                        if (!string.IsNullOrEmpty(fp) && Directory.Exists(fp)) PickedFolder = fp;
+                    }
+                }
+                if (!string.IsNullOrEmpty(PickedFolder)) {
+                    dlg.Close(unchecked((int)0x800704C7)); // ERROR_CANCELLED to exit Show() cleanly; PickedFolder carries the result
+                }
+            } catch { }
+        }
+        return 0;
+    }
 }
 
 static class ModernFolderPicker {
     private const uint FOS_PICKFOLDERS = 0x00000020;
     private const uint FOS_FORCEFILESYSTEM = 0x00000040;
+    private const uint FOS_ALLOWMULTISELECT = 0x00000200;
+    private const uint FOS_FILEMUSTEXIST = 0x00001000;
     private const uint SIGDN_FILESYSPATH = 0x80058000;
 
     public static string Pick(IntPtr ownerHwnd, string initialDir, string title) {
@@ -194,6 +324,7 @@ static class ModernFolderPicker {
             dlg.GetOptions(out opts);
             dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
             if (!string.IsNullOrEmpty(title)) dlg.SetTitle(title);
+            dlg.SetOkButtonLabel("Seç");
             if (!string.IsNullOrEmpty(initialDir) && Directory.Exists(initialDir)) {
                 try {
                     IShellItem folderItem;
@@ -216,34 +347,52 @@ static class ModernFolderPicker {
         return "";
     }
 
-    // Modern Windows Explorer dialog that allows picking 1+ image files OR entering a folder and clicking "Aç".
-    public static string[] PickMediaFilesOrFolder(IWin32Window owner, string title) {
-        const string folderSentinel = "Bu klasörü seç";
-        using (var dlg = new OpenFileDialog()) {
-            dlg.Title = title ?? "Görsel seç (veya bir klasöre girip Aç'a tıkla)";
-            dlg.Filter = "Görseller (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp|Tüm Dosyalar (*.*)|*.*";
-            dlg.Multiselect = true;
-            dlg.ValidateNames = false;
-            dlg.CheckFileExists = false;
-            dlg.CheckPathExists = true;
-            dlg.FileName = folderSentinel;
-            if (dlg.ShowDialog(owner) != DialogResult.OK) return new string[0];
-            var raw = dlg.FileNames;
-            if (raw == null || raw.Length == 0) return new string[0];
-            var result = new System.Collections.Generic.List<string>();
-            foreach (string f in raw) {
-                if (string.IsNullOrEmpty(f)) continue;
-                if (string.Equals(Path.GetFileName(f), folderSentinel, StringComparison.OrdinalIgnoreCase) || !File.Exists(f)) {
-                    string dir = Directory.Exists(f) ? f : Path.GetDirectoryName(f);
-                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && !result.Contains(dir)) {
-                        result.Add(dir);
-                    }
-                } else {
-                    result.Add(f);
-                }
+    // Modern Windows 11 Explorer dialog: clean empty filename box, "Seç" button for 1+ images, and native "Klasörü Seç" button for folders.
+    public static string[] PickMediaFilesOrFolder(IntPtr ownerHwnd, string title) {
+        var dlg = (IFileOpenDialog)new FileOpenDialogRCW();
+        uint cookie = 0;
+        var ev = new MediaDialogEvents(dlg);
+        try {
+            uint opts;
+            dlg.GetOptions(out opts);
+            dlg.SetOptions(opts | FOS_ALLOWMULTISELECT | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST);
+            dlg.SetTitle(title ?? "Görsel veya Klasör Seç");
+            dlg.SetOkButtonLabel("Seç");
+            var filters = new[] {
+                new COMDLG_FILTERSPEC { pszName = "Görseller (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)", pszSpec = "*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp" },
+                new COMDLG_FILTERSPEC { pszName = "Tüm Dosyalar (*.*)", pszSpec = "*.*" }
+            };
+            dlg.SetFileTypes((uint)filters.Length, filters);
+            try {
+                var cust = (IFileDialogCustomize)dlg;
+                cust.AddPushButton(1001, "Klasörü Seç");
+            } catch { }
+            dlg.Advise(ev, out cookie);
+            int hr = dlg.Show(ownerHwnd);
+            if (!string.IsNullOrEmpty(ev.PickedFolder)) {
+                return new[] { ev.PickedFolder };
             }
-            return result.ToArray();
+            if (hr == 0) {
+                IShellItemArray arr;
+                dlg.GetResults(out arr);
+                uint count;
+                arr.GetCount(out count);
+                var list = new System.Collections.Generic.List<string>();
+                for (uint i = 0; i < count; i++) {
+                    IShellItem item;
+                    arr.GetItemAt(i, out item);
+                    string path;
+                    item.GetDisplayName(SIGDN_FILESYSPATH, out path);
+                    if (!string.IsNullOrEmpty(path)) list.Add(path);
+                }
+                return list.ToArray();
+            }
+        } catch { }
+        finally {
+            if (cookie != 0) { try { dlg.Unadvise(cookie); } catch { } }
+            Marshal.ReleaseComObject(dlg);
         }
+        return new string[0];
     }
 }
 
@@ -652,7 +801,7 @@ class RefBoardForm : Form {
             if (msg == "pick_media") {
                 this.BeginInvoke(new Action(() => {
                     try {
-                        string[] chosen = ModernFolderPicker.PickMediaFilesOrFolder(this, "Görsel seç (veya klasöre girip Aç'a tıkla)");
+                        string[] chosen = ModernFolderPicker.PickMediaFilesOrFolder(this.Handle, "Görsel veya Klasör Seç");
                         if (chosen == null || chosen.Length == 0) return;
                         var sb = new System.Text.StringBuilder("[");
                         for (int i = 0; i < chosen.Length; i++) {
