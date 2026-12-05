@@ -31,10 +31,10 @@
     h1 { font-size: clamp(30px, 4.5vw, 44px); font-weight: 650; line-height: 1.15; margin: 0 0 12px; letter-spacing: -0.015em; }
     .lead { color: var(--muted); font-size: 16px; margin: 0 auto; max-width: 560px; }
 
-    .install { position: relative; max-width: 780px; margin: 32px auto 0; text-align: left;
-      background: var(--surface); border: 1px solid var(--border); border-radius: 12px; padding: 16px 52px 16px 18px; }
+    .install { position: relative; width: fit-content; max-width: 100%; margin: 32px auto 0; text-align: left;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 9px 42px 9px 14px; }
     .install code { display: block; font: 13.5px/1.6 ui-monospace, Consolas, monospace; color: var(--text); overflow-wrap: anywhere; }
-    .copy { position: absolute; top: 9px; right: 9px; width: 32px; height: 32px; display: grid; place-items: center;
+    .copy { position: absolute; top: 50%; right: 6px; transform: translateY(-50%); width: 30px; height: 30px; display: grid; place-items: center;
       border: 0; border-radius: 8px; background: transparent; color: var(--dim); cursor: pointer; }
     .copy:hover { background: var(--hover); color: var(--text); }
     .copy.done { color: var(--success); }
@@ -51,14 +51,14 @@
     .gallery img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; object-position: center top; }
     .gallery a { cursor: zoom-in; }
     .lightbox { position: fixed; inset: 0; z-index: 50; display: none; place-items: center; padding: 32px;
-                background: rgba(5,6,9,0.86); backdrop-filter: blur(6px); cursor: zoom-out; }
+                background: rgba(5,6,9,0.6); cursor: zoom-out; }
     .lightbox.open { display: grid; }
-    .lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; box-shadow: 0 30px 90px rgba(0,0,0,0.6); }
-    .agents .install { margin-top: 22px; }
+    .lightbox img { max-width: min(1100px, 80vw); max-height: 78vh; border-radius: 10px; box-shadow: 0 30px 90px rgba(0,0,0,0.6); }
+    .agents .install { margin-top: 18px; }
 
-    .agents { text-align: center; margin: 72px auto 0; padding-bottom: 80px; max-width: 780px; }
+    .agents { text-align: center; margin: 72px auto 0; padding-bottom: 80px; max-width: 960px; }
     .agents h2 { font-size: 26px; font-weight: 650; margin: 0 0 10px; letter-spacing: -0.01em; }
-    .agents p { color: var(--muted); font-size: 16px; margin: 0; }
+    .agents p { color: var(--muted); font-size: 16px; margin: 0 auto; max-width: 640px; }
     @media (max-width: 760px) { .gallery { grid-template-columns: 1fr; } }
 
   </style>
@@ -113,7 +113,7 @@
   <script>
     const lb = document.getElementById("lightbox");
     document.querySelectorAll(".gallery a").forEach((a) => a.addEventListener("click", (e) => {
-      e.preventDefault(); lb.querySelector("img").src = a.getAttribute("href"); lb.classList.add("open");
+      e.preventDefault(); lb.querySelector("img").src = a.querySelector("img").src; lb.classList.add("open");
     }));
     lb.addEventListener("click", () => lb.classList.remove("open"));
     document.addEventListener("keydown", (e) => { if (e.key === "Escape") lb.classList.remove("open"); });
