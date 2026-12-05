@@ -135,6 +135,7 @@
     assetBulkBar: $("assetBulkBar"),
     assetSelCount: $("assetSelCount"),
     btnPlaceSelectedAssets: $("btnPlaceSelectedAssets"),
+    btnDeleteSelectedAssets: $("btnDeleteSelectedAssets"),
     btnClearAssetSel: $("btnClearAssetSel"),
     assetGrid: $("assetGrid"),
 
@@ -148,8 +149,8 @@
     dropBanner: $("dropBanner"),
     dropGhost: $("dropGhost"),
 
+    btnPickLocalMedia: $("btnPickLocalMedia"),
     fileUploadInput: $("fileUploadInput"),
-    folderUploadInput: $("folderUploadInput"),
     btnAddFrame: $("btnAddFrame"),
     btnAddNote: $("btnAddNote"),
     btnPackSel: $("btnPackSel"),
@@ -3909,65 +3910,90 @@
     } catch (_) { return null; }
   }
   let agentPoll = null;
+  let lastAgentListSig = "";
+  let lastAgentPromptText = "";
+  let lastAgentSkillSig = "";
+  function hasSelectionIn(root) {
+    const sel = window.getSelection && window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return false;
+    const node = sel.anchorNode;
+    return !!(node && root && root.contains(node));
+  }
   async function renderAgentModal() {
     const st = await refreshAgentDot();
     if (!st) return;
     const projName = (id) => (state.projects.find((p) => p.id === id) || {}).name || id;
+    const userSelecting = hasSelectionIn(el.agentModal);
 
-    // 1. Activity per agent (agents don't stay connected: each command is one request).
-    const list = $("agentList");
-    list.innerHTML = "";
+    // 1. Activity per agent (only re-render when content actually changes).
     const ags = st.agents || [];
-    if (!ags.length) {
-      list.innerHTML = `<div class="agent-row"><span class="agent-dot"></span><span class="agent-row-main muted">Henüz bir ajan kullanılmadı</span></div>`;
-    }
-    for (const ag of ags) {
-      const row = document.createElement("div");
-      row.className = "agent-row";
-      const held = (st.locks || []).filter((l) => l.actor === ag.id);
-      // Only the lock is shown; what the agent changed is in the board's history.
-      const detail = held.length ? `🔒 ${held.map((l) => projName(l.project_id)).join(", ")}` : "";
-      row.innerHTML = `
-        <span class="agent-dot ${ag.live ? "live" : ""}"></span>
-        <span class="agent-row-main"><b>${escapeHtml(ag.name)}</b>
-          <span class="agent-when">· ${ag.live ? "şu an çalışıyor" : agoText(ag.ts)}</span></span>
-        <span class="agent-row-detail" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>`;
-      const btns = document.createElement("span");
-      btns.className = "lock-btns";
-      for (const l of held) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "skill-act lock-release";
-        btn.title = `${ag.name} bu projeyi çalışırken (son komutundan sonra 1 dk) kendine ayırıyor; bu sürede başka bir ajan burada değişiklik yapamaz. Kilidi şimdi açmak için tıkla.`;
-        btn.textContent = held.length > 1 ? `Kilidi aç: ${projName(l.project_id)}` : "Kilidi aç";
-        btn.onclick = async () => {
-          btn.disabled = true;
-          try {
-            await api(`/api/projects/${encodeURIComponent(l.project_id)}/agent-lock/release`, { method: "POST" });
-            renderAgentModal();
-          } catch (err) { btn.disabled = false; toast(err.message, "error"); }
-        };
-        btns.appendChild(btn);
+    const listSig = JSON.stringify(ags.map((ag) => {
+      const held = (st.locks || []).filter((l) => l.actor === ag.id).map((l) => `${l.project_id}:${projName(l.project_id)}`);
+      return [ag.id, ag.name, !!ag.live, ag.live ? "live" : agoText(ag.ts), held];
+    }));
+    if (listSig !== lastAgentListSig && !userSelecting) {
+      lastAgentListSig = listSig;
+      const list = $("agentList");
+      list.innerHTML = "";
+      if (!ags.length) {
+        list.innerHTML = `<div class="agent-row"><span class="agent-dot"></span><span class="agent-row-main muted">Henüz bir ajan kullanılmadı</span></div>`;
       }
-      if (held.length) row.appendChild(btns);
-      list.appendChild(row);
+      for (const ag of ags) {
+        const row = document.createElement("div");
+        row.className = "agent-row";
+        const held = (st.locks || []).filter((l) => l.actor === ag.id);
+        const detail = held.length ? `🔒 ${held.map((l) => projName(l.project_id)).join(", ")}` : "";
+        row.innerHTML = `
+          <span class="agent-dot ${ag.live ? "live" : ""}"></span>
+          <span class="agent-row-main"><b>${escapeHtml(ag.name)}</b>
+            <span class="agent-when">· ${ag.live ? "şu an çalışıyor" : agoText(ag.ts)}</span></span>
+          <span class="agent-row-detail" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>`;
+        const btns = document.createElement("span");
+        btns.className = "lock-btns";
+        for (const l of held) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "skill-act lock-release";
+          btn.title = `${ag.name} bu projeyi çalışırken (son komutundan sonra 1 dk) kendine ayırıyor; bu sürede başka bir ajan burada değişiklik yapamaz. Kilidi şimdi açmak için tıkla.`;
+          btn.textContent = held.length > 1 ? `Kilidi aç: ${projName(l.project_id)}` : "Kilidi aç";
+          btn.onclick = async () => {
+            btn.disabled = true;
+            try {
+              await api(`/api/projects/${encodeURIComponent(l.project_id)}/agent-lock/release`, { method: "POST" });
+              lastAgentListSig = "";
+              renderAgentModal();
+            } catch (err) { btn.disabled = false; toast(err.message, "error"); }
+          };
+          btns.appendChild(btn);
+        }
+        if (held.length) row.appendChild(btns);
+        list.appendChild(row);
+      }
     }
 
-    // 2. Paste text for agents without the skill (no project: the agent asks or lists them).
-    $("agentPromptText").textContent =
-      `We'll use RefBoard. If you already have the refboard-studio skill, use it; otherwise read and follow: "${st.guide_path}".`;
+    // 2. Paste text (only touch DOM when changed so text selection is never cleared).
+    const nextPrompt =
+      `We'll use RefBoard. If you already have the refboard-studio skill, use it; otherwise read and follow:\n"${st.guide_path}"`;
+    if (nextPrompt !== lastAgentPromptText) {
+      lastAgentPromptText = nextPrompt;
+      $("agentPromptText").textContent = nextPrompt;
+    }
 
-    // 3. Skill: installed and kept up to date automatically for every agent on this computer.
-    const line = $("agentSkillLine");
-    line.innerHTML = `<span class="agent-skill-label" title="RefBoard bu bilgisayardaki ajanları kendisi bulur, onlara RefBoard skill'ini kurar ve güncel tutar. Bu ajanlara “RefBoard'da …” demen yeterli; yukarıdaki metni yapıştırmaya gerek kalmaz.">Otomatik kurulu:</span>`;
-    for (const [key, sk] of Object.entries(st.skills)) {
-      if (sk.state === "absent") continue;  // not installed here: nothing to show
-      const chip = document.createElement("span");
-      chip.className = `skill-chip ${sk.state}`;
-      const name = sk.label || key;
-      if (sk.state === "ok") { chip.textContent = name; chip.title = sk.path; }
-      else { chip.textContent = name; chip.title = `Skill yazılamadı: ${sk.error || sk.path}`; }
-      line.appendChild(chip);
+    // 3. Skill badges (only re-render when changed).
+    const skillSig = JSON.stringify(st.skills || {});
+    if (skillSig !== lastAgentSkillSig && !userSelecting) {
+      lastAgentSkillSig = skillSig;
+      const line = $("agentSkillLine");
+      line.innerHTML = `<span class="agent-skill-label" title="RefBoard bu bilgisayardaki ajanları kendisi bulur, onlara RefBoard skill'ini kurar ve güncel tutar. Bu ajanlara “RefBoard'da …” demen yeterli; yukarıdaki metni yapıştırmaya gerek kalmaz.">Otomatik kurulu:</span>`;
+      for (const [key, sk] of Object.entries(st.skills || {})) {
+        if (sk.state === "absent") continue;
+        const chip = document.createElement("span");
+        chip.className = `skill-chip ${sk.state}`;
+        const name = sk.label || key;
+        if (sk.state === "ok") { chip.textContent = name; chip.title = sk.path; }
+        else { chip.textContent = name; chip.title = `Skill yazılamadı: ${sk.error || sk.path}`; }
+        line.appendChild(chip);
+      }
     }
   }
   function openAgentModal() {
@@ -4086,6 +4112,40 @@
   el.btnCollapseLeft.onclick = () => setDrawerCollapsed(true);
   el.btnReopenLeft.onclick = () => setDrawerCollapsed(false);
 
+  window.__refboardOnMediaPicked = async (chosenPath) => {
+    if (!chosenPath) return;
+    const place = el.importPlaceOnBoard && el.importPlaceOnBoard.checked;
+    el.importModal.classList.add("hidden");
+    toast("Görseller yükleniyor…", "info", 2200);
+    try {
+      const res = await api("/api/assets/import-local", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: chosenPath }),
+      });
+      await loadAssets();
+      const assets = (res.uploaded || []).map((u) => u.asset);
+      if (place && assets.length === 1) {
+        const c = viewportCenterWorld();
+        placeAssetOnBoard(assets[0], c.x, c.y);
+      } else if (place && assets.length > 1) {
+        const c = viewportCenterWorld();
+        placeAssetsGrid(assets, c.x - 360, c.y - 180, Math.min(5, assets.length));
+      }
+      toast(place ? `${assets.length} görsel eklendi` : `${assets.length} görsel kütüphaneye eklendi`, "success");
+    } catch (err) {
+      toast(err.message || "Seçilen dosya/klasör yüklenemedi.", "error", 4500);
+    }
+  };
+  if (el.btnPickLocalMedia) {
+    el.btnPickLocalMedia.onclick = () => {
+      if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
+        window.chrome.webview.postMessage("pick_media");
+        return;
+      }
+      el.fileUploadInput.click();
+    };
+  }
   el.fileUploadInput.onchange = async () => {
     if (el.fileUploadInput.files.length) {
       const place = el.importPlaceOnBoard && el.importPlaceOnBoard.checked;
@@ -4094,16 +4154,6 @@
       el.fileUploadInput.value = "";
     }
   };
-  if (el.folderUploadInput) {
-    el.folderUploadInput.onchange = async () => {
-      if (el.folderUploadInput.files.length) {
-        const place = el.importPlaceOnBoard && el.importPlaceOnBoard.checked;
-        el.importModal.classList.add("hidden");
-        await uploadLocalFiles(el.folderUploadInput.files, place ? viewportCenterWorld() : null);
-        el.folderUploadInput.value = "";
-      }
-    };
-  }
   el.btnAddFrame.onclick = () => { const c = viewportCenterWorld(); addFrameAt(c.x, c.y); };
   el.btnAddNote.onclick = () => { const c = viewportCenterWorld(); addNoteAt(c.x, c.y); };
   el.btnPackSel.onclick = () => packSelectedItems();
@@ -4171,6 +4221,47 @@
     state.selectedAssetIds.clear();
     renderAssetGrid();
   };
+  if (el.btnDeleteSelectedAssets) {
+    el.btnDeleteSelectedAssets.onclick = async () => {
+      const ids = Array.from(state.selectedAssetIds).filter((id) => !!state.assetsById[id]);
+      if (!ids.length) return;
+      const ok = await showConfirm({
+        title: "Seçili Görselleri Sil",
+        message: `Seçili ${ids.length} görseli kütüphaneden ve diskten (orijinal ve küçük resim) kalıcı olarak silmek istediğine emin misin?`,
+        okText: "Sil",
+      });
+      if (!ok) return;
+      let deleted = 0;
+      let skipped = 0;
+      const deletedSet = new Set();
+      for (const id of ids) {
+        try {
+          await api(`/api/assets/${encodeURIComponent(id)}?delete_file=true&except_project=${encodeURIComponent(state.activeProjectId || "")}`, { method: "DELETE" });
+          deleted++;
+          deletedSet.add(id);
+          state.selectedAssetIds.delete(id);
+        } catch (_) {
+          skipped++;
+        }
+      }
+      if (deletedSet.size) {
+        const before = state.board.items.length;
+        state.board.items = state.board.items.filter((it) => !deletedSet.has(it.asset_id));
+        await loadAssets();
+        renderAll();
+        if (state.board.items.length !== before) {
+          scheduleSave(`${deleted} görsel kütüphaneden silindi`, true);
+        }
+      }
+      if (deleted && skipped) {
+        toast(`${deleted} görsel silindi, ${skipped} görsel başka projede kullanıldığı için korundu`, "info", 4200);
+      } else if (deleted) {
+        toast(`${deleted} görsel kalıcı olarak silindi`, "success");
+      } else if (skipped) {
+        toast(`Seçili görseller başka projelerde kullanıldığı için silinemedi`, "error", 4200);
+      }
+    };
+  }
   el.btnClearAssetSel.onclick = () => { state.selectedAssetIds.clear(); renderAssetGrid(); };
 
   async function closeAndSaveProjectModalIfEdit() {

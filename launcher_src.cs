@@ -216,25 +216,31 @@ static class ModernFolderPicker {
         return "";
     }
 
-    // Allows picking EITHER a .zip/.refboard file OR an exported project folder in a single dialog.
+    // Allows picking EITHER a file OR a folder in a single dialog.
     public static string PickFileOrFolder(IntPtr ownerHwnd, string title) {
         const uint BIF_NEWDIALOGSTYLE = 0x0040;
         const uint BIF_NONEWFOLDERBUTTON = 0x0200;
         const uint BIF_BROWSEINCLUDEFILES = 0x4000;
-        var bi = new BROWSEINFO {
-            hwndOwner = ownerHwnd,
-            lpszTitle = title ?? "RefBoard proje paketi (.zip) veya klasörü seç",
-            ulFlags = BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON | BIF_BROWSEINCLUDEFILES
-        };
-        IntPtr pidl = Native.SHBrowseForFolder(ref bi);
-        if (pidl == IntPtr.Zero) return "";
+        IntPtr displayBuf = Marshal.AllocHGlobal(520);
         try {
-            var sb = new System.Text.StringBuilder(1024);
-            if (Native.SHGetPathFromIDList(pidl, sb)) return sb.ToString();
+            var bi = new BROWSEINFO {
+                hwndOwner = ownerHwnd,
+                pszDisplayName = displayBuf,
+                lpszTitle = title ?? "Dosya veya klasör seç",
+                ulFlags = BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON | BIF_BROWSEINCLUDEFILES
+            };
+            IntPtr pidl = Native.SHBrowseForFolder(ref bi);
+            if (pidl == IntPtr.Zero) return "";
+            try {
+                var sb = new System.Text.StringBuilder(1024);
+                if (Native.SHGetPathFromIDList(pidl, sb)) return sb.ToString();
+            } finally {
+                Native.CoTaskMemFree(pidl);
+            }
+            return "";
         } finally {
-            Native.CoTaskMemFree(pidl);
+            Marshal.FreeHGlobal(displayBuf);
         }
-        return "";
     }
 }
 
@@ -605,7 +611,7 @@ class RefBoardForm : Form {
                 return;
             }
             if (msg == "move_install") {
-                StartMove();
+                this.BeginInvoke(new Action(() => StartMove()));
                 return;
             }
             if (msg == "toggle_fullscreen") {
@@ -618,18 +624,36 @@ class RefBoardForm : Form {
             }
             if (msg != null && msg.StartsWith("pick_folder:")) {
                 string initDir = msg.Substring("pick_folder:".Length).Trim();
-                if (string.IsNullOrEmpty(initDir) || !Directory.Exists(initDir)) {
-                    initDir = Path.Combine(baseDir, "exports");
-                }
-                string chosen = ModernFolderPicker.Pick(this.Handle, initDir, "Dışa Aktarma Klasörünü Seç");
-                string escaped = (chosen ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
-                this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnFolderPicked && window.__refboardOnFolderPicked(\"" + escaped + "\");");
+                this.BeginInvoke(new Action(() => {
+                    try {
+                        string dir = (string.IsNullOrEmpty(initDir) || !Directory.Exists(initDir))
+                            ? Path.Combine(baseDir, "exports") : initDir;
+                        string chosen = ModernFolderPicker.Pick(this.Handle, dir, "Dışa Aktarma Klasörünü Seç");
+                        string escaped = (chosen ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+                        this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnFolderPicked && window.__refboardOnFolderPicked(\"" + escaped + "\");");
+                    } catch { }
+                }));
                 return;
             }
             if (msg == "pick_project") {
-                string chosen = ModernFolderPicker.PickFileOrFolder(this.Handle, "RefBoard proje paketi (.zip) veya klasörünü seç");
-                string escaped = (chosen ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
-                this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnProjectPicked && window.__refboardOnProjectPicked(\"" + escaped + "\");");
+                this.BeginInvoke(new Action(() => {
+                    try {
+                        string chosen = ModernFolderPicker.PickFileOrFolder(this.Handle, "RefBoard proje paketi (.zip) veya klasörünü seç");
+                        string escaped = (chosen ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+                        this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnProjectPicked && window.__refboardOnProjectPicked(\"" + escaped + "\");");
+                    } catch { }
+                }));
+                return;
+            }
+            if (msg == "pick_media") {
+                this.BeginInvoke(new Action(() => {
+                    try {
+                        string chosen = ModernFolderPicker.PickFileOrFolder(this.Handle, "Görsel dosyası veya klasör seç");
+                        string escaped = (chosen ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+                        this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnMediaPicked && window.__refboardOnMediaPicked(\"" + escaped + "\");");
+                    } catch { }
+                }));
+                return;
             }
         } catch { }
     }

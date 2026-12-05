@@ -1876,6 +1876,66 @@ def api_upload_assets(
     return {"uploaded": results, "errors": errors, "assets_rev": ASSETS_REV}
 
 
+class ImportLocalAssetsRequest(BaseModel):
+    path: str
+
+
+_LOCAL_IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+
+
+@app.post("/api/assets/import-local")
+def api_import_local_assets(req: ImportLocalAssetsRequest):
+    raw_path = (req.path or "").strip()
+    if not raw_path:
+        raise HTTPException(status_code=400, detail="Dosya veya klasör yolu boş.")
+    p = Path(raw_path)
+    if not p.exists():
+        raise HTTPException(status_code=400, detail="Seçilen dosya veya klasör bulunamadı.")
+
+    files_to_import: list[tuple[Path, str]] = []
+    if p.is_file():
+        if p.suffix.lower() not in _LOCAL_IMG_EXTS:
+            raise HTTPException(
+                status_code=400,
+                detail="Yalnızca desteklenen görsel dosyaları (.png, .jpg, .webp, .gif) veya görsel içeren klasörler yüklenebilir.",
+            )
+        files_to_import.append((p, ""))
+    elif p.is_dir():
+        col_name = p.name.strip()
+        for child in sorted(p.rglob("*")):
+            if child.is_file() and child.suffix.lower() in _LOCAL_IMG_EXTS:
+                files_to_import.append((child, col_name))
+        if not files_to_import:
+            raise HTTPException(
+                status_code=400,
+                detail="Seçilen klasörde desteklenen görsel bulunamadı.",
+            )
+    else:
+        raise HTTPException(status_code=400, detail="Geçersiz dosya veya klasör yolu.")
+
+    results = []
+    errors = []
+    for fpath, col in files_to_import:
+        try:
+            raw = fpath.read_bytes()
+            if not raw:
+                continue
+            info = save_image_bytes(raw, ASSETS_DIR, THUMBS_DIR, ext_hint=fpath.suffix or ".png")
+            asset, is_new = register_or_get_asset(
+                info,
+                title=fpath.stem or "Görsel",
+                collection=col,
+                tags=["yerel"],
+            )
+            results.append({"asset": asset, "is_new": is_new})
+        except Exception as e:
+            errors.append({"filename": fpath.name, "error": str(e)})
+
+    if not results and errors:
+        raise HTTPException(status_code=400, detail=f"Görsel yüklenemedi: {errors[0]['error']}")
+    return {"uploaded": results, "errors": errors, "assets_rev": ASSETS_REV}
+
+
 @app.post("/api/assets/import-url")
 def api_import_url(req: ImportUrlRequest):
     url = req.url.strip()

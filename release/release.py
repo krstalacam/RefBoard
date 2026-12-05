@@ -198,9 +198,9 @@ def main() -> None:
     latest = build(a.notes)
     publish(latest)
     if (SRC / ".git").exists():
-        subprocess.run(["git", "add", "-A"], cwd=SRC)
-        subprocess.run(["git", "commit", "-m", f"Release {latest['version']}"], cwd=SRC)
-        subprocess.run(["git", "push"], cwd=SRC)
+        subprocess.run(["git", "add", "release/version.json"], cwd=SRC, check=True)
+        subprocess.run(["git", "commit", "-S", "-m", f"Release {latest['version']}"], cwd=SRC, check=True)
+        subprocess.run(["git", "push"], cwd=SRC, check=True)
     print(f"Yayınlandı: RefBoard {latest['version']}")
 
 

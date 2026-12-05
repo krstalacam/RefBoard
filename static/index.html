@@ -213,6 +213,7 @@
     <div id="assetBulkBar" class="float-bar bulk-float hidden">
       <span id="assetSelCount" class="bulk-count">0 seçili</span>
       <button id="btnPlaceSelectedAssets" class="pill-btn pill-blue bulk-add-btn" type="button">Panoya Ekle</button>
+      <button id="btnDeleteSelectedAssets" class="pill-btn pill-danger bulk-del-btn" type="button" title="Seçili görselleri kütüphaneden ve diskten kalıcı olarak sil">Sil</button>
       <button id="btnClearAssetSel" class="icon-btn" type="button" title="Seçimi Temizle">
         <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
@@ -288,17 +289,11 @@
         </div>
         <div class="field">
           <label>Bilgisayardan Yükle</label>
-          <div class="import-pick-row">
-            <label class="file-pick-box" style="flex:1">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-              <span>Klasör veya Görsel Seç…</span>
-              <input id="fileUploadInput" type="file" accept="image/*" multiple hidden />
-            </label>
-            <label class="pill-btn pill-outline" style="cursor:pointer;white-space:nowrap" title="Bir klasördeki tüm görselleri kategori olarak ekle">
-              Klasör…
-              <input id="folderUploadInput" type="file" webkitdirectory multiple hidden />
-            </label>
-          </div>
+          <button id="btnPickLocalMedia" class="file-pick-box" type="button" style="width:100%">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+            <span>Klasör veya Görsel Seç…</span>
+          </button>
+          <input id="fileUploadInput" type="file" accept="image/*" multiple hidden />
         </div>
         <div id="importProgressWrap" class="progress-wrap hidden">
           <div class="progress-bar-bg"><div id="importProgressFill" class="progress-bar-fill" style="width: 0%"></div></div>

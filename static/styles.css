@@ -1420,7 +1420,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .agent-dot.live { background: #4ade80; opacity: 1; box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.2); animation: agentPulse 1.6s ease-in-out infinite; }
 .agent-dot.big { width: 12px; height: 12px; margin: 4px 0 0; }
 @keyframes agentPulse { 50% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0.05); } }
-.agent-card { width: 540px; }
+.agent-card { width: min(780px, 94vw); }
 .agent-body { gap: 22px; padding: 20px 22px 18px; }
 .agent-sec { display: flex; flex-direction: column; gap: 8px; }
 .agent-h { margin: 0; font-size: 13px; font-weight: 600; color: var(--text); }
