@@ -5,15 +5,14 @@
 `refboard_cli.py` üzerinden düzenleyebilir.
 
 ## Kurulum (Windows)
-PowerShell'i aç ve şunu yapıştır:
+**cmd** ya da **PowerShell** aç, şu tek satırı yapıştır (ikisinde de aynı):
 ```powershell
-irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex
+powershell -NoProfile -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex"
 ```
-Kurulum penceresi açılır: klasörü seç (ör. `D:\RefBoard`), **Kur**'a bas. Bitince RefBoard kendiliğinden açılır.
-Yönetici izni de Python da gerekmez (kurulumla gelir).
-
-İstersen [RefBoard-Setup.exe](https://github.com/krstalacam/RefBoard/releases/download/feed/RefBoard-Setup.exe)'yi
-tarayıcıdan da indirebilirsin; imzasız olduğu için Windows SmartScreen "Ek bilgi → Yine de çalıştır" isteyebilir.
+Kurulacak yeri sorar: **Enter** varsayılan klasöre kurar, **S** klasör seçme penceresini açar, ya da `D:\RefBoard`
+gibi bir yol yazabilirsin. İndirir, doğrular, kısayolları oluşturur ve RefBoard'u açar. Yönetici izni de Python da
+gerekmez (kurulumla gelir), indirilecek bir exe olmadığı için SmartScreen uyarısı da çıkmaz.
+Aynı komutu tekrar çalıştırmak onarım / yeniden kurulum yapar; panoların ve görsellerin kalır.
 
 RefBoard kendini otomatik günceller: yeni sürüm arka planda iner, altta **"Güncelleme hazır · Yeniden başlat"** çıkar.
 Basınca (ya da uygulamayı bir sonraki açışta) "RefBoard güncelleniyor" ekranı açılır; yeni sürüm açılmazsa önceki sürüme dönülür.
@@ -37,6 +36,7 @@ python server.py            # http://127.0.0.1:8765
 ```
 `RefBoard.exe` (masaüstü penceresi) kaynak klasörde de çalışır: `launcher_src.cs` + `launcher_install.cs`.
 
-**Yeni sürüm yayınlamak:** `release.cmd --notes "Ne değişti"`. Sürümü artırır, gömülü Python + paketler, uygulama
-zip'i ve `RefBoard-Setup.exe`'yi derler, GitHub'daki `feed` sürümüne yükler ve commit + push yapar.
+**Yeni sürüm yayınlamak:** `release.cmd --notes "Ne değişti"`. Sürümü artırır, gömülü Python + paketleri ve uygulama
+zip'ini derler, GitHub'daki `feed` sürümüne yükler ve commit + push yapar. İlk kurulum `get-refboard.ps1` ile olur
+(derlenecek bir kurulum exe'si yok).
 Kurulu RefBoard'lar 6 saatte bir (ve her açılışta) `latest.json`'a bakar.

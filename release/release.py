@@ -1,14 +1,14 @@
 """
 Build (and optionally publish) a RefBoard release.
 
-    python release\\release.py build            # dist\\feed\\: app zip, runtime zip, Setup.exe, latest.json
+    python release\\release.py build            # dist\\feed\\: app zip, runtime zip, latest.json
     python release\\release.py publish          # bump version, build, upload to the GitHub "feed" release, commit+push
     python release\\release.py publish --notes "Ne değişti"
 
 Feed = GitHub release with the fixed tag "feed" (overwritten each time). Installed copies read
 latest.json from it, download what changed and switch to it on their next start.
 The runtime zip (embedded Python + packages) only changes when Python or requirements change,
-so most updates download just the small app zip.
+so most updates download just the small app zip. First installs use get-refboard.ps1 (no exe to build or sign).
 """
 from __future__ import annotations
 
@@ -99,7 +99,7 @@ def build_runtime(rid: str) -> Path:
     return out
 
 
-# ---------------- app + launcher + setup ----------------
+# ---------------- app + launcher ----------------
 def compile_cs(out: Path, sources: list[Path], refs: list[str], icon: Path, extra: tuple = ()) -> None:
     sh([CSC, "-nologo", "-target:winexe", "-optimize", f"-out:{out}", f"-win32icon:{icon}",
         *[f"-r:{r}" for r in refs], *extra, *sources], cwd=SRC)
@@ -125,15 +125,6 @@ def build_app(version: str) -> Path:
     return out
 
 
-def build_setup() -> Path:
-    out = FEED / "RefBoard-Setup.exe"
-    compile_cs(out, [REL / "setup_src.cs"],
-               ["System.Windows.Forms.dll", "System.Drawing.dll", "System.Web.Extensions.dll",
-                "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"], SRC / "RefBoard.ico",
-               (f"-resource:{SRC / 'RefBoard.ico'},RefBoard.ico",))
-    return out
-
-
 def _zip_dir(src: Path, out: Path) -> None:
     tmp = out.with_suffix(".zip.tmp")
     with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
@@ -150,17 +141,16 @@ def build(notes: str = "") -> dict:
     rid = runtime_id()
     rt = build_runtime(rid)
     app = build_app(v["version"])
-    setup = build_setup()
     latest = {
         "version": v["version"], "sequence": v["sequence"], "notes": notes,
         "app": {"file": app.name, "sha256": sha256(app), "size": app.stat().st_size},
         "runtime": {"id": rid, "file": rt.name, "sha256": sha256(rt), "size": rt.stat().st_size},
-        "setup": {"file": setup.name},
     }
     (FEED / "latest.json").write_text(json.dumps(latest, indent=2), encoding="utf-8")
     for old in FEED.glob("refboard-app-*.zip"):
         if old != app:
             old.unlink()
+    (FEED / "RefBoard-Setup.exe").unlink(missing_ok=True)
     for old in FEED.glob("refboard-runtime-*.zip"):
         if old != rt:
             old.unlink()
@@ -175,18 +165,18 @@ def publish(latest: dict) -> None:
                           capture_output=True, text=True)
     if have.returncode != 0:
         sh([gh, "release", "create", TAG, "-R", REPO, "--title", "RefBoard",
-            "--notes", "RefBoard-Setup.exe'yi indirip çalıştır. Kurulan RefBoard kendini buradan günceller."])
+            "--notes", "Kurulum: README'deki tek satırlık komut. Kurulan RefBoard kendini buradan günceller."])
         assets = set()
     else:
         assets = set(have.stdout.split())
-    uploads = [FEED / latest["app"]["file"], FEED / latest["setup"]["file"]]
+    uploads = [FEED / latest["app"]["file"]]
     if latest["runtime"]["file"] not in assets:
         uploads.insert(0, FEED / latest["runtime"]["file"])
     sh([gh, "release", "upload", TAG, "-R", REPO, "--clobber", *uploads])
     sh([gh, "release", "upload", TAG, "-R", REPO, "--clobber", FEED / "latest.json"])  # last: points at the files above
-    keep = {latest["app"]["file"], latest["runtime"]["file"], latest["setup"]["file"], "latest.json"}
+    keep = {latest["app"]["file"], latest["runtime"]["file"], "latest.json"}
     for name in assets - keep:
-        if name.startswith("refboard-"):
+        if name.lower().startswith("refboard-"):  # old zips and the retired RefBoard-Setup.exe
             sh([gh, "release", "delete-asset", TAG, name, "-R", REPO, "-y"])
     sh([gh, "release", "edit", TAG, "-R", REPO, "--title", f"RefBoard {latest['version']}"])
 

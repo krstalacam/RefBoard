@@ -1466,3 +1466,24 @@ body.asset-dragging .asset-grid { overflow-y: hidden; padding-right: 9px; }
   padding: 6px 14px; border-radius: 99px; background: var(--blue); color: #fff; font-size: 12px; font-weight: 600;
   pointer-events: none; white-space: nowrap;
 }
+
+/* --- ABOUT --- */
+.about-card { width: min(460px, 92vw); }
+.about-body { display: flex; flex-direction: column; gap: 16px; }
+.about-head { display: flex; align-items: center; gap: 14px; }
+.about-logo { width: 48px; height: 48px; border-radius: 12px; }
+.about-name { font-size: 18px; font-weight: 700; }
+.about-version { font-size: 12.5px; color: var(--text-muted); margin-top: 2px; }
+.about-update { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.03); }
+.about-update-text { flex: 1; font-size: 13px; }
+.about-btn { white-space: nowrap; }
+.about-btn.hidden { display: none; }
+.agent-dot.ok { background: #4ade80; }
+.agent-dot.warn { background: #fbbf24; }
+.about-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 12px; }
+.about-facts dt { color: var(--text-muted); }
+.about-facts dd { margin: 0; word-break: break-all; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+.about-link { font-size: 12px; color: var(--text-muted); text-decoration: none; }
+.about-link:hover { color: var(--text); text-decoration: underline; }
+#aboutMenuDot.hidden { display: none; }
+#aboutMenuDot { margin-left: auto; }

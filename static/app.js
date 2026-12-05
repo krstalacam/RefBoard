@@ -3491,10 +3491,14 @@
   // ---- Updates (installed copies): the server downloads in the background, the launcher installs.
   let appVersion = "";
   let updateToastShown = false;
+  let lastUpdate = null;
   async function refreshUpdate() {
     let u;
     try { u = await api("/api/update/status"); } catch (_) { return; }
+    lastUpdate = u;
     appVersion = u.version || "";
+    $("aboutMenuDot").classList.toggle("hidden", !(u.installed && u.state === "ready"));
+    if (!$("aboutModal").classList.contains("hidden")) renderAbout(u);
     if (u.just_updated && !updateToastShown) {
       updateToastShown = true;
       if (u.just_updated.result === "ok") toast(`RefBoard ${u.just_updated.version} sürümüne güncellendi`, "success", 4000);
@@ -3511,6 +3515,58 @@
   });
   refreshUpdate();
   setInterval(refreshUpdate, 5 * 60 * 1000);
+
+  // ---- About window: version, update state, where things live ----
+  function renderAbout(u) {
+    $("aboutVersion").textContent = u.installed ? `Sürüm ${u.version}` : `Sürüm ${u.version} · kaynak klasörden çalışıyor`;
+    $("aboutHome").textContent = u.home || "";
+    $("aboutServer").textContent = location.origin;
+    const dot = $("aboutUpdateDot"), text = $("aboutUpdateText"), btn = $("btnAboutUpdate");
+    let msg = "", cls = "", label = "Güncellemeleri denetle", act = "check";
+    if (!u.installed) {
+      msg = "Otomatik güncelleme yalnızca kurulu RefBoard'da çalışır.";
+      btn.classList.add("hidden");
+    } else {
+      btn.classList.remove("hidden");
+      if (u.state === "ready") {
+        msg = `Yeni sürüm hazır: ${u.pending_version}`; cls = "live"; label = "Yeniden başlat ve kur"; act = "apply";
+      } else if (u.state === "downloading") {
+        msg = `Yeni sürüm indiriliyor… %${Math.round((u.progress || 0) * 100)}`; cls = "live";
+      } else if (u.state === "checking") {
+        msg = "Denetleniyor…";
+      } else if (u.state === "error") {
+        msg = `Denetlenemedi: ${u.error || "bağlantı yok"}`; cls = "warn";
+      } else if (u.state === "uptodate") {
+        msg = "Güncel"; cls = "ok";
+      } else {
+        msg = u.checked_at ? "Güncel" : "Henüz denetlenmedi"; cls = u.checked_at ? "ok" : "";
+      }
+    }
+    dot.className = `agent-dot ${cls}`;
+    text.textContent = msg;
+    btn.textContent = label;
+    btn.dataset.act = act;
+    btn.disabled = u.state === "checking" || u.state === "downloading";
+  }
+  let aboutPoll = null;
+  function openAboutModal() {
+    closeTopPopovers();
+    $("aboutModal").classList.remove("hidden");
+    if (lastUpdate) renderAbout(lastUpdate);
+    refreshUpdate();
+    clearInterval(aboutPoll);
+    aboutPoll = setInterval(() => {
+      if ($("aboutModal").classList.contains("hidden")) { clearInterval(aboutPoll); return; }
+      refreshUpdate();
+    }, 1500);
+  }
+  $("btnOpenAboutModal").onclick = () => openAboutModal();
+  $("btnAboutUpdate").onclick = async () => {
+    const btn = $("btnAboutUpdate");
+    if (btn.dataset.act === "apply") { $("updatePill").click(); return; }
+    btn.disabled = true;
+    try { renderAbout(await api("/api/update/check", { method: "POST" })); } catch (err) { toast(err.message, "error"); }
+  };
 
   // Tell the server what is selected so an agent can resolve "this image" / "this frame".
   let lastSelSig = "";
@@ -3596,7 +3652,6 @@
       if (held.length) row.appendChild(btns);
       list.appendChild(row);
     }
-    $("agentServerUrl").textContent = `Sunucu: ${st.server_url}${appVersion ? ` · Sürüm ${appVersion}` : ""}`;
 
     // 2. Paste text for agents without the skill (no project: the agent asks or lists them).
     $("agentPromptText").textContent =

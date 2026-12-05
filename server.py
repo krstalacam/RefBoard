@@ -1101,7 +1101,14 @@ async def _track_cli(request, call_next):
         })
         _touch_agent(actor, method=request.method, path=request.url.path,
                      project_id=m.group(1) if m else None)
-    response = await call_next(request)
+        AGENT_ACTIVITY["inflight"] = AGENT_ACTIVITY.get("inflight", 0) + 1
+        try:
+            response = await call_next(request)
+        finally:
+            AGENT_ACTIVITY["inflight"] = max(0, AGENT_ACTIVITY.get("inflight", 1) - 1)
+            AGENT_ACTIVITY["end"] = time.time()
+    else:
+        response = await call_next(request)
     path = request.url.path
     if path == "/" or path.startswith("/static/"):
         # The WebView2 profile otherwise mixes a cached app.js with a newer index.html
@@ -1358,7 +1365,7 @@ class PickFolderRequest(BaseModel):
 
 @app.get("/api/update/status")
 def api_update_status():
-    return UPDATER.status()
+    return {**UPDATER.status(), "home": str(HOME_DIR), "data_dir": str(DATA_DIR)}
 
 
 @app.post("/api/update/check")
@@ -1366,7 +1373,7 @@ def api_update_check():
     # runs in FastAPI's thread pool; a download can take a while, so don't block the request on it
     threading.Thread(target=UPDATER.check, daemon=True).start()
     time.sleep(0.3)
-    return UPDATER.status()
+    return {**UPDATER.status(), "home": str(HOME_DIR), "data_dir": str(DATA_DIR)}
 
 
 @app.get("/api/health")
@@ -2125,10 +2132,16 @@ def api_get_board_rev(project_id: str):
     return {"rev": _board_rev(_read_json(bp, {})), "agent": _agent_now(project_id)}
 
 
+AGENT_BANNER_GRACE_S = 4
+
+
 def _agent_now(project_id: str) -> Optional[dict]:
-    """What an agent is doing right now (last CLI request < 25 s ago), for the in-app banner."""
+    """What an agent is doing right now, for the in-app banner: shown while a CLI command runs and
+    for a few seconds after (the app polls every ~2.6 s, so short commands would be missed)."""
     a = dict(AGENT_ACTIVITY)
-    if not a or time.time() - a.get("t", 0) > 25:
+    if not a:
+        return None
+    if not a.get("inflight") and time.time() - a.get("end", a.get("t", 0)) > AGENT_BANNER_GRACE_S:
         return None
     if a.get("project_id") not in (None, project_id):
         return None

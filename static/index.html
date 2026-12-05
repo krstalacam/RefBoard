@@ -115,6 +115,11 @@
             Ajanlar
             <span id="agentMenuDot" class="agent-dot" title=""></span>
           </button>
+          <button id="btnOpenAboutModal" class="popover-item" type="button">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+            Hakkında
+            <span id="aboutMenuDot" class="agent-dot live hidden" title="Güncelleme hazır"></span>
+          </button>
           <button id="btnToggleTheme" class="popover-item" type="button">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>
             <span id="themeToggleLabel">Açık Tema</span>
@@ -408,6 +413,37 @@
     </div>
   </div>
 
+  <!-- MODAL: ABOUT / UPDATES -->
+  <div id="aboutModal" class="modal-backdrop hidden">
+    <div class="modal-card about-card">
+      <div class="modal-header">
+        <div class="modal-titles"><h3>Hakkında</h3></div>
+        <button class="icon-btn modal-close" data-close="aboutModal" type="button">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body about-body">
+        <div class="about-head">
+          <img src="/favicon.ico" alt="" class="about-logo" />
+          <div>
+            <div class="about-name">RefBoard</div>
+            <div id="aboutVersion" class="about-version"></div>
+          </div>
+        </div>
+        <div class="about-update">
+          <span id="aboutUpdateDot" class="agent-dot"></span>
+          <span id="aboutUpdateText" class="about-update-text"></span>
+          <button id="btnAboutUpdate" class="pill-btn pill-outline about-btn" type="button">Güncellemeleri denetle</button>
+        </div>
+        <dl class="about-facts">
+          <dt>Konum</dt><dd id="aboutHome"></dd>
+          <dt>Sunucu</dt><dd id="aboutServer"></dd>
+        </dl>
+        <a class="about-link" href="https://github.com/krstalacam/RefBoard" target="_blank" rel="noopener">github.com/krstalacam/RefBoard</a>
+      </div>
+    </div>
+  </div>
+
   <!-- MODAL: AGENT / CLI CONNECTION -->
   <div id="agentModal" class="modal-backdrop hidden">
     <div class="modal-card agent-card">
@@ -437,7 +473,6 @@
           <div id="agentSkillLine" class="agent-skill-line"></div>
         </section>
 
-        <div id="agentServerUrl" class="agent-foot"></div>
       </div>
     </div>
   </div>
