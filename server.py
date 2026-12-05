@@ -256,6 +256,45 @@ def init_storage() -> None:
                 _atomic_write_json(demo_board_path, _seed_demo_project())
 
 
+def _prune_missing_assets() -> list[dict]:
+    """Removes library entries whose original image file no longer exists on disk,
+    and regenerates missing thumbnails when the original still exists."""
+    with DATA_LOCK:
+        assets = _read_json(ASSETS_INDEX_FILE, {"assets": []}).get("assets", [])
+        kept = []
+        changed = False
+        for a in assets:
+            fname = a.get("filename") or ""
+            tname = a.get("thumb_filename") or ""
+            orig = ASSETS_DIR / fname if fname else None
+            if not orig or not orig.is_file():
+                changed = True
+                if tname:
+                    tp = THUMBS_DIR / tname
+                    try:
+                        if tp.exists():
+                            tp.unlink()
+                    except Exception:
+                        pass
+                continue
+            if tname:
+                tp = THUMBS_DIR / tname
+                if not tp.is_file():
+                    try:
+                        from PIL import Image
+                        with Image.open(orig) as im:
+                            im = im.convert("RGB")
+                            im.thumbnail((420, 420), Image.Resampling.LANCZOS)
+                            THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+                            im.save(tp, "JPEG", quality=82, optimize=True)
+                    except Exception:
+                        pass
+            kept.append(a)
+        if changed:
+            save_assets(kept)
+        return kept
+
+
 def load_assets() -> list[dict]:
     with DATA_LOCK:
         return _read_json(ASSETS_INDEX_FILE, {"assets": []}).get("assets", [])
@@ -1799,7 +1838,8 @@ def api_list_assets(
     board: str = Query(default=""),
     collection: str = Query(default=""),
 ):
-    assets = load_assets()
+    all_assets = _prune_missing_assets()
+    assets = list(all_assets)
     ql = q.strip().lower()
     if ql:
         assets = [
@@ -1820,7 +1860,6 @@ def api_list_assets(
         cl = collection.strip().lower()
         assets = [a for a in assets if (a.get("collection") or "").lower() == cl]
 
-    all_assets = load_assets()
     all_boards = sorted({a["board_source"] for a in all_assets if a.get("board_source")})
     all_collections = sorted({a["collection"] for a in all_assets if a.get("collection")})
     all_tags = sorted({t for a in all_assets for t in (a.get("tags") or []) if t})
@@ -1877,7 +1916,8 @@ def api_upload_assets(
 
 
 class ImportLocalAssetsRequest(BaseModel):
-    path: str
+    path: str = ""
+    paths: list[str] = []
 
 
 _LOCAL_IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
@@ -1885,33 +1925,36 @@ _LOCAL_IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
 
 @app.post("/api/assets/import-local")
 def api_import_local_assets(req: ImportLocalAssetsRequest):
-    raw_path = (req.path or "").strip()
-    if not raw_path:
+    raw_list = [s.strip() for s in (req.paths or []) if s and s.strip()]
+    if not raw_list and (req.path or "").strip():
+        raw_list = [req.path.strip()]
+    if not raw_list:
         raise HTTPException(status_code=400, detail="Dosya veya klasör yolu boş.")
-    p = Path(raw_path)
-    if not p.exists():
-        raise HTTPException(status_code=400, detail="Seçilen dosya veya klasör bulunamadı.")
 
     files_to_import: list[tuple[Path, str]] = []
-    if p.is_file():
-        if p.suffix.lower() not in _LOCAL_IMG_EXTS:
-            raise HTTPException(
-                status_code=400,
-                detail="Yalnızca desteklenen görsel dosyaları (.png, .jpg, .webp, .gif) veya görsel içeren klasörler yüklenebilir.",
-            )
-        files_to_import.append((p, ""))
-    elif p.is_dir():
-        col_name = p.name.strip()
-        for child in sorted(p.rglob("*")):
-            if child.is_file() and child.suffix.lower() in _LOCAL_IMG_EXTS:
-                files_to_import.append((child, col_name))
-        if not files_to_import:
-            raise HTTPException(
-                status_code=400,
-                detail="Seçilen klasörde desteklenen görsel bulunamadı.",
-            )
-    else:
-        raise HTTPException(status_code=400, detail="Geçersiz dosya veya klasör yolu.")
+    for raw_path in raw_list:
+        p = Path(raw_path)
+        if not p.exists():
+            continue
+        if p.is_file():
+            if p.suffix.lower() in _LOCAL_IMG_EXTS:
+                files_to_import.append((p, ""))
+        elif p.is_dir():
+            col_name = p.name.strip()
+            for child in sorted(p.rglob("*")):
+                if child.is_file() and child.suffix.lower() in _LOCAL_IMG_EXTS:
+                    files_to_import.append((child, col_name))
+
+    if not files_to_import:
+        first = Path(raw_list[0])
+        if not first.exists():
+            raise HTTPException(status_code=400, detail="Seçilen dosya veya klasör bulunamadı.")
+        if first.is_dir():
+            raise HTTPException(status_code=400, detail="Seçilen klasörde desteklenen görsel bulunamadı.")
+        raise HTTPException(
+            status_code=400,
+            detail="Yalnızca desteklenen görsel dosyaları (.png, .jpg, .webp, .gif) veya görsel içeren klasörler yüklenebilir.",
+        )
 
     results = []
     errors = []

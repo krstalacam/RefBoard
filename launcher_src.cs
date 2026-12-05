@@ -216,30 +216,33 @@ static class ModernFolderPicker {
         return "";
     }
 
-    // Allows picking EITHER a file OR a folder in a single dialog.
-    public static string PickFileOrFolder(IntPtr ownerHwnd, string title) {
-        const uint BIF_NEWDIALOGSTYLE = 0x0040;
-        const uint BIF_NONEWFOLDERBUTTON = 0x0200;
-        const uint BIF_BROWSEINCLUDEFILES = 0x4000;
-        IntPtr displayBuf = Marshal.AllocHGlobal(520);
-        try {
-            var bi = new BROWSEINFO {
-                hwndOwner = ownerHwnd,
-                pszDisplayName = displayBuf,
-                lpszTitle = title ?? "Dosya veya klasör seç",
-                ulFlags = BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON | BIF_BROWSEINCLUDEFILES
-            };
-            IntPtr pidl = Native.SHBrowseForFolder(ref bi);
-            if (pidl == IntPtr.Zero) return "";
-            try {
-                var sb = new System.Text.StringBuilder(1024);
-                if (Native.SHGetPathFromIDList(pidl, sb)) return sb.ToString();
-            } finally {
-                Native.CoTaskMemFree(pidl);
+    // Modern Windows Explorer dialog that allows picking 1+ image files OR entering a folder and clicking "Aç".
+    public static string[] PickMediaFilesOrFolder(IWin32Window owner, string title) {
+        const string folderSentinel = "Bu klasörü seç";
+        using (var dlg = new OpenFileDialog()) {
+            dlg.Title = title ?? "Görsel seç (veya bir klasöre girip Aç'a tıkla)";
+            dlg.Filter = "Görseller (*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp)|*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp|Tüm Dosyalar (*.*)|*.*";
+            dlg.Multiselect = true;
+            dlg.ValidateNames = false;
+            dlg.CheckFileExists = false;
+            dlg.CheckPathExists = true;
+            dlg.FileName = folderSentinel;
+            if (dlg.ShowDialog(owner) != DialogResult.OK) return new string[0];
+            var raw = dlg.FileNames;
+            if (raw == null || raw.Length == 0) return new string[0];
+            var result = new System.Collections.Generic.List<string>();
+            foreach (string f in raw) {
+                if (string.IsNullOrEmpty(f)) continue;
+                if (string.Equals(Path.GetFileName(f), folderSentinel, StringComparison.OrdinalIgnoreCase) || !File.Exists(f)) {
+                    string dir = Directory.Exists(f) ? f : Path.GetDirectoryName(f);
+                    if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir) && !result.Contains(dir)) {
+                        result.Add(dir);
+                    }
+                } else {
+                    result.Add(f);
+                }
             }
-            return "";
-        } finally {
-            Marshal.FreeHGlobal(displayBuf);
+            return result.ToArray();
         }
     }
 }
@@ -638,7 +641,8 @@ class RefBoardForm : Form {
             if (msg == "pick_project") {
                 this.BeginInvoke(new Action(() => {
                     try {
-                        string chosen = ModernFolderPicker.PickFileOrFolder(this.Handle, "RefBoard proje paketi (.zip) veya klasörünü seç");
+                        string initDir = Path.Combine(baseDir, "exports");
+                        string chosen = ModernFolderPicker.Pick(this.Handle, Directory.Exists(initDir) ? initDir : null, "RefBoard proje klasörünü seç");
                         string escaped = (chosen ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
                         this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnProjectPicked && window.__refboardOnProjectPicked(\"" + escaped + "\");");
                     } catch { }
@@ -648,9 +652,15 @@ class RefBoardForm : Form {
             if (msg == "pick_media") {
                 this.BeginInvoke(new Action(() => {
                     try {
-                        string chosen = ModernFolderPicker.PickFileOrFolder(this.Handle, "Görsel dosyası veya klasör seç");
-                        string escaped = (chosen ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
-                        this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnMediaPicked && window.__refboardOnMediaPicked(\"" + escaped + "\");");
+                        string[] chosen = ModernFolderPicker.PickMediaFilesOrFolder(this, "Görsel seç (veya klasöre girip Aç'a tıkla)");
+                        if (chosen == null || chosen.Length == 0) return;
+                        var sb = new System.Text.StringBuilder("[");
+                        for (int i = 0; i < chosen.Length; i++) {
+                            if (i > 0) sb.Append(",");
+                            sb.Append("\"").Append((chosen[i] ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"")).Append("\"");
+                        }
+                        sb.Append("]");
+                        this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnMediaPicked && window.__refboardOnMediaPicked(" + sb.ToString() + ");");
                     } catch { }
                 }));
                 return;

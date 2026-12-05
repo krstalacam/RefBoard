@@ -87,7 +87,7 @@
           <div class="popover-sep"></div>
           <button id="btnImportProjectMenu" class="popover-item" type="button">
             <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
-            Dosyadan / Klasörden Aç…
+            Klasörden Aç…
           </button>
           <input id="projectZipInput" type="file" accept=".zip,.refboard" hidden />
         </div>
@@ -477,10 +477,17 @@
       </div>
       <div class="modal-body agent-body">
         <section class="agent-sec">
+          <div class="agent-sec-head">
+            <span class="agent-sec-label">Son Etkinlik</span>
+          </div>
           <div id="agentList" class="agent-list"></div>
         </section>
 
         <section class="agent-sec">
+          <div class="agent-sec-head">
+            <span class="agent-sec-label">Bağlantı Metni</span>
+            <span class="agent-sec-hint">Skill kurulu olmayan ajanlara yapıştır</span>
+          </div>
           <div class="copy-box">
             <code id="agentPromptText"></code>
             <button class="copy-icon" data-copy="agentPromptText" type="button" title="Kopyala" aria-label="Kopyala">
@@ -489,7 +496,7 @@
           </div>
         </section>
 
-        <section class="agent-sec">
+        <section class="agent-sec agent-sec-footer">
           <div id="agentSkillLine" class="agent-skill-line"></div>
         </section>
 

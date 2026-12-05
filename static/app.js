@@ -3936,7 +3936,7 @@
       const list = $("agentList");
       list.innerHTML = "";
       if (!ags.length) {
-        list.innerHTML = `<div class="agent-row"><span class="agent-dot"></span><span class="agent-row-main muted">Henüz bir ajan kullanılmadı</span></div>`;
+        list.innerHTML = `<div class="agent-row agent-row-empty"><span class="agent-dot"></span><span class="agent-row-main muted">Henüz bir ajan kullanılmadı</span></div>`;
       }
       for (const ag of ags) {
         const row = document.createElement("div");
@@ -3946,8 +3946,8 @@
         row.innerHTML = `
           <span class="agent-dot ${ag.live ? "live" : ""}"></span>
           <span class="agent-row-main"><b>${escapeHtml(ag.name)}</b>
-            <span class="agent-when">· ${ag.live ? "şu an çalışıyor" : agoText(ag.ts)}</span></span>
-          <span class="agent-row-detail" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>`;
+            <span class="agent-when">${ag.live ? "şu an çalışıyor" : agoText(ag.ts)}</span></span>
+          ${detail ? `<span class="agent-row-detail" title="${escapeHtml(detail)}">${escapeHtml(detail)}</span>` : ""}`;
         const btns = document.createElement("span");
         btns.className = "lock-btns";
         for (const l of held) {
@@ -4112,8 +4112,9 @@
   el.btnCollapseLeft.onclick = () => setDrawerCollapsed(true);
   el.btnReopenLeft.onclick = () => setDrawerCollapsed(false);
 
-  window.__refboardOnMediaPicked = async (chosenPath) => {
-    if (!chosenPath) return;
+  window.__refboardOnMediaPicked = async (chosenPaths) => {
+    const list = Array.isArray(chosenPaths) ? chosenPaths.filter(Boolean) : (chosenPaths ? [chosenPaths] : []);
+    if (!list.length) return;
     const place = el.importPlaceOnBoard && el.importPlaceOnBoard.checked;
     el.importModal.classList.add("hidden");
     toast("Görseller yükleniyor…", "info", 2200);
@@ -4121,7 +4122,7 @@
       const res = await api("/api/assets/import-local", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: chosenPath }),
+        body: JSON.stringify({ paths: list }),
       });
       await loadAssets();
       const assets = (res.uploaded || []).map((u) => u.asset);
