@@ -35,10 +35,52 @@ static class Install {
             k.SetValue("NoModify", 1, RegistryValueKind.DWord);
             k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
         }
-        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        Directory.CreateDirectory(Path.Combine(local, "RefBoard"));
-        File.WriteAllText(Path.Combine(local, "RefBoard", "install.json"),
-            "{\"root\": \"" + root.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}", new UTF8Encoding(false));
+        UpdateRegisteredVersion(root, ver);
+    }
+
+    // Keeps Windows "Uygulamalar" DisplayVersion and install.json in sync after auto-updates.
+    public static void UpdateRegisteredVersion(string root, string ver) {
+        if (Environment.GetEnvironmentVariable("REFBOARD_SETUP_SANDBOX") == "1") return;
+        try {
+            if (!string.IsNullOrEmpty(ver)) {
+                using (var k = Registry.CurrentUser.OpenSubKey(UninstallKey, true) ?? Registry.CurrentUser.CreateSubKey(UninstallKey)) {
+                    if (k != null) k.SetValue("DisplayVersion", ver);
+                }
+            }
+        } catch { }
+        try {
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            Directory.CreateDirectory(Path.Combine(local, "RefBoard"));
+            string escRoot = root.Replace("\\", "\\\\").Replace("\"", "\\\"");
+            string escVer = (ver ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+            File.WriteAllText(Path.Combine(local, "RefBoard", "install.json"),
+                "{\"root\": \"" + escRoot + "\", \"version\": \"" + escVer + "\"}", new UTF8Encoding(false));
+        } catch { }
+    }
+
+    // Gracefully closes any running RefBoard processes launched from <root> (except the caller).
+    public static void CloseRunningCopies(string root) {
+        string normRoot = root.TrimEnd('\\') + "\\";
+        int selfPid = Process.GetCurrentProcess().Id;
+        var mine = new List<Process>();
+        foreach (var p in Process.GetProcesses()) {
+            try {
+                if (p.Id == selfPid) continue;
+                string f = p.MainModule.FileName;
+                if (f.StartsWith(normRoot, StringComparison.OrdinalIgnoreCase)) mine.Add(p);
+            } catch { }
+        }
+        if (mine.Count == 0) return;
+        foreach (var p in mine) { try { p.CloseMainWindow(); } catch { } }
+        var until = DateTime.Now.AddSeconds(5);
+        while (DateTime.Now < until) {
+            bool anyAlive = false;
+            foreach (var p in mine) { try { if (!p.HasExited) anyAlive = true; } catch { } }
+            if (!anyAlive) break;
+            Thread.Sleep(200);
+        }
+        foreach (var p in mine) { try { if (!p.HasExited) { p.Kill(); p.WaitForExit(1500); } } catch { } }
+        Thread.Sleep(350);
     }
 
     static void Shortcut(string lnk, string target, string workDir) {
@@ -259,6 +301,7 @@ class UpdateScreen : StatusScreen {
 
             Ui("Masaüstü uygulaması güncelleniyor…", 85);
             LauncherReplaced = UpdateShell(Path.Combine(newApp, "shell"));
+            Install.UpdateRegisteredVersion(root, ver);
 
             var ok = new Dictionary<string, string>();
             ok["result"] = "ok"; ok["version"] = ver; ok["from"] = Install.Get(cur, "version");
@@ -454,47 +497,197 @@ class MoveScreen : StatusScreen {
 }
 
 static class Uninstaller {
-    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RefBoard";
-
     public static void Run(string root) {
-        if (MessageBox.Show("RefBoard bu bilgisayardan kaldırılsın mı?", "RefBoard'u kaldır",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-        bool wipeData = MessageBox.Show(
-            "Panoların ve görsellerin de silinsin mi?\n\n" +
-            "Hayır: \"" + Path.Combine(root, "data") + "\" saklanır; RefBoard'u yeniden kurarsan kaldığın yerden devam edersin.",
-            "RefBoard'u kaldır", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+        Application.Run(new UninstallForm(root));
+    }
+}
 
-        StopServer(root);
-        RemoveSkills(root);
-        foreach (string d in new[] { "app", "runtime", "updates" }) TryDeleteDir(Path.Combine(root, d));
-        foreach (string f in new[] { "current.txt", "AGENT_GUIDE.md" }) TryDelete(Path.Combine(root, f));
-        if (wipeData) { TryDeleteDir(Path.Combine(root, "data")); TryDeleteDir(Path.Combine(root, "exports")); }
-        TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RefBoard.lnk"));
-        TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "RefBoard.lnk"));
-        try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
-        TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RefBoard", "install.json"));
+class UninstallForm : Form {
+    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RefBoard";
+    readonly string root;
+    readonly Label closeX, dataNote, status;
+    readonly CheckBox wipeCheck;
+    readonly Panel card;
+    readonly SlimBar bar;
+    readonly RoundButton cancelBtn, uninstallBtn, doneBtn;
+    bool busy, finished, scheduleSelfDelete;
 
-        // This exe and its dlls are in use: delete them (and the folder, if now empty) once we've exited.
-        string cmd = "/c ping 127.0.0.1 -n 3 >nul & del /f /q \"" + Path.Combine(root, "RefBoard.exe") + "\" \"" +
-                     Path.Combine(root, "*.dll") + "\" \"" + Path.Combine(root, "*.old") + "\" \"" +
-                     Path.Combine(root, "RefBoard.ico") + "\" & rmdir \"" + root + "\"";
-        try { Process.Start(new ProcessStartInfo("cmd.exe", cmd) { CreateNoWindow = true, UseShellExecute = false }); } catch { }
-        MessageBox.Show(wipeData ? "RefBoard kaldırıldı." : "RefBoard kaldırıldı. Verilerin saklandı:\n" + Path.Combine(root, "data"), "RefBoard");
+    public UninstallForm(string root) {
+        this.root = root.TrimEnd('\\');
+        Text = "RefBoard'u kaldır";
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.CenterScreen;
+        ClientSize = new Size(540, 326);
+        BackColor = Theme.Bg; ForeColor = Theme.Fg;
+        Font = new Font("Segoe UI", 9.75f);
+        DoubleBuffered = true;
+        ShowInTaskbar = true;
+        string ico = Path.Combine(this.root, "RefBoard.ico");
+        try { if (File.Exists(ico)) Icon = new Icon(ico); } catch { }
+
+        closeX = new Label { Text = "✕", Font = new Font("Segoe UI", 11f), ForeColor = Theme.Muted, AutoSize = false, Size = new Size(36, 32),
+                             TextAlign = ContentAlignment.MiddleCenter, Location = new Point(ClientSize.Width - 44, 8), BackColor = Theme.Bg, Cursor = Cursors.Hand };
+        closeX.MouseEnter += (s, e) => closeX.ForeColor = Theme.Fg;
+        closeX.MouseLeave += (s, e) => closeX.ForeColor = Theme.Muted;
+        closeX.Click += (s, e) => { if (!busy) Close(); };
+        Controls.Add(closeX);
+
+        var logo = new PictureBox { Location = new Point(34, 32), Size = new Size(54, 54), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Bg, Image = Theme.LoadLogo(ico) };
+        Controls.Add(logo);
+        Controls.Add(new Label { Text = "RefBoard'u kaldır", Font = new Font("Segoe UI Semibold", 18.5f), AutoSize = true, Location = new Point(102, 30), BackColor = Theme.Bg });
+        Controls.Add(new Label { Text = "Uygulama, kısayollar ve ajan ayarları bu bilgisayardan kaldırılır.", ForeColor = Theme.Muted, AutoSize = true, Location = new Point(104, 65), BackColor = Theme.Bg });
+
+        card = new Panel { Location = new Point(34, 114), Size = new Size(472, 92), BackColor = Theme.Bg };
+        card.Paint += (s, e) => {
+            e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var path = Theme.Round(new RectangleF(0.5f, 0.5f, card.Width - 1.5f, card.Height - 1.5f), 10))
+            using (var b = new SolidBrush(Theme.Card)) using (var pen = new Pen(Theme.Line)) { e.Graphics.FillPath(b, path); e.Graphics.DrawPath(pen, path); }
+        };
+        wipeCheck = new CheckBox {
+            Text = "Panolarımı ve görsellerimi de sil",
+            Checked = false, AutoSize = true, Location = new Point(16, 16),
+            BackColor = Theme.Card, ForeColor = Theme.Fg, Font = new Font("Segoe UI Semibold", 10f), Cursor = Cursors.Hand
+        };
+        dataNote = new Label {
+            AutoSize = false, AutoEllipsis = true, Location = new Point(18, 46), Size = new Size(436, 36),
+            BackColor = Theme.Card, ForeColor = Theme.Muted, Font = new Font("Segoe UI", 8.75f)
+        };
+        wipeCheck.CheckedChanged += (s, e) => RefreshDataNote();
+        card.Controls.Add(wipeCheck); card.Controls.Add(dataNote);
+        Controls.Add(card);
+        RefreshDataNote();
+
+        bar = new SlimBar { Location = new Point(34, 226), Size = new Size(472, 6), Visible = false };
+        status = new Label { Text = "", ForeColor = Theme.Muted, AutoSize = false, AutoEllipsis = true, Size = new Size(472, 22), Location = new Point(34, 238), BackColor = Theme.Bg };
+        Controls.Add(bar); Controls.Add(status);
+
+        cancelBtn = new RoundButton("Vazgeç", Theme.Gray, Theme.GrayHover) { Location = new Point(252, 268), Size = new Size(116, 38) };
+        cancelBtn.Click += (s, e) => { if (!busy) Close(); };
+        uninstallBtn = new RoundButton("Kaldır", Color.FromArgb(205, 45, 55), Color.FromArgb(225, 60, 70)) { Location = new Point(378, 268), Size = new Size(128, 38) };
+        uninstallBtn.Click += (s, e) => BeginUninstall();
+        doneBtn = new RoundButton("Kapat", Theme.Blue, Theme.BlueHover) { Location = new Point(378, 268), Size = new Size(128, 38), Visible = false };
+        doneBtn.Click += (s, e) => Close();
+        Controls.Add(cancelBtn); Controls.Add(uninstallBtn); Controls.Add(doneBtn);
+
+        MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { Native.ReleaseCapture(); Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); } };
+        KeyPreview = true;
+        KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape && !busy) Close(); };
+    }
+
+    void RefreshDataNote() {
+        string dataPath = Path.Combine(root, "data");
+        if (wipeCheck.Checked) {
+            dataNote.ForeColor = Color.FromArgb(248, 113, 113);
+            dataNote.Text = "Dikkat: \"" + dataPath + "\" ve dışa aktarımlar kalıcı olarak silinecek.";
+        } else {
+            dataNote.ForeColor = Theme.Muted;
+            dataNote.Text = "Panoların ve görsellerin saklanır: " + dataPath;
+        }
+    }
+
+    protected override void OnHandleCreated(EventArgs e) {
+        base.OnHandleCreated(e);
+        try { int dark = 1; Native.DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); } catch { }
+        try { int round = 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); } catch { }
+        try { int edge = 0x003F312C; Native.DwmSetWindowAttribute(Handle, 34, ref edge, sizeof(int)); } catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        using (var p = new Pen(Theme.Line)) e.Graphics.DrawRectangle(p, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+    }
+
+    protected override void OnFormClosing(FormClosingEventArgs e) {
+        if (busy) { e.Cancel = true; return; }
+        base.OnFormClosing(e);
+    }
+
+    protected override void OnFormClosed(FormClosedEventArgs e) {
+        base.OnFormClosed(e);
+        if (finished && scheduleSelfDelete) {
+            string cmd = "/c ping 127.0.0.1 -n 3 >nul & del /f /q \"" + Path.Combine(root, "RefBoard.exe") + "\" \"" +
+                         Path.Combine(root, "*.dll") + "\" \"" + Path.Combine(root, "*.old") + "\" \"" +
+                         Path.Combine(root, "RefBoard.ico") + "\" & rmdir \"" + root + "\"";
+            try { Process.Start(new ProcessStartInfo("cmd.exe", cmd) { CreateNoWindow = true, UseShellExecute = false }); } catch { }
+        }
+    }
+
+    void Report(string text, double frac) {
+        try {
+            BeginInvoke(new Action(() => {
+                status.Text = text;
+                bar.Value = frac;
+            }));
+        } catch { }
+    }
+
+    void BeginUninstall() {
+        if (busy || finished) return;
+        bool wipeData = wipeCheck.Checked;
+        busy = true;
+        wipeCheck.Enabled = false;
+        cancelBtn.Visible = false;
+        uninstallBtn.Enabled = false;
+        uninstallBtn.Text = "Kaldırılıyor…";
+        closeX.Visible = false;
+        bar.Value = 0.04; bar.Visible = true;
+
+        new Thread(() => {
+            bool sandbox = Environment.GetEnvironmentVariable("REFBOARD_SETUP_SANDBOX") == "1";
+            Report("Açık RefBoard kapatılıyor…", 0.15);
+            Install.CloseRunningCopies(root);
+            StopServer(root);
+
+            Report("Ajan skill'leri temizleniyor…", 0.35);
+            RemoveSkills(root, sandbox);
+
+            Report("Uygulama dosyaları siliniyor…", 0.65);
+            foreach (string d in new[] { "app", "runtime", "updates" }) TryDeleteDir(Path.Combine(root, d));
+            foreach (string f in new[] { "current.txt", "AGENT_GUIDE.md" }) TryDelete(Path.Combine(root, f));
+            if (wipeData) { TryDeleteDir(Path.Combine(root, "data")); TryDeleteDir(Path.Combine(root, "exports")); }
+
+            Report("Kısayollar ve kayıt temizleniyor…", 0.85);
+            if (!sandbox) {
+                TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RefBoard.lnk"));
+                TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "RefBoard.lnk"));
+                try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
+                TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RefBoard", "install.json"));
+                scheduleSelfDelete = true;
+            }
+
+            try {
+                BeginInvoke(new Action(() => {
+                    busy = false;
+                    finished = true;
+                    bar.Value = 1.0;
+                    status.ForeColor = Color.FromArgb(134, 239, 172);
+                    status.Text = wipeData ? "RefBoard kaldırıldı." : "RefBoard kaldırıldı. Verilerin saklandı: " + Path.Combine(root, "data");
+                    uninstallBtn.Visible = false;
+                    doneBtn.Visible = true;
+                    closeX.Visible = true;
+                }));
+            } catch { busy = false; }
+        }) { IsBackground = true }.Start();
     }
 
     static void StopServer(string root) {
         try {
             string rt = File.ReadAllText(Path.Combine(root, "data", "runtime.json"));
             var m = System.Text.RegularExpressions.Regex.Match(rt, "\"pid\"\\s*:\\s*(\\d+)");
-            if (m.Success) { var p = Process.GetProcessById(int.Parse(m.Groups[1].Value)); p.Kill(); p.WaitForExit(3000); }
+            if (m.Success) { var p = Process.GetProcessById(int.Parse(m.Groups[1].Value)); if (!p.HasExited) { p.Kill(); p.WaitForExit(3000); } }
         } catch { }
     }
 
-    static void RemoveSkills(string root) {
-        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+    static void RemoveSkills(string root, bool sandbox) {
+        string skillHome = Environment.GetEnvironmentVariable("REFBOARD_SKILL_HOME");
+        if (sandbox && string.IsNullOrEmpty(skillHome)) return;
+        string home = !string.IsNullOrEmpty(skillHome) ? skillHome : Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var dirs = new List<string> {
             Path.Combine(home, ".claude", "skills", "refboard-studio"),
             Path.Combine(home, ".gemini", "config", "skills", "refboard-studio"),
+            Path.Combine(home, ".gemini", "skills", "refboard-studio"),
+            Path.Combine(home, ".codex", "skills", "refboard-studio"),
+            Path.Combine(home, ".kiro", "skills", "refboard-studio"),
         };
         try {
             string reg = File.ReadAllText(Path.Combine(root, "data", "agent_registry.json"));

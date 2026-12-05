@@ -87,7 +87,8 @@ class SetupForm : Form {
     const string DefaultFeed = "https://github.com/krstalacam/RefBoard/releases/download/feed/latest.json";
 
     readonly string feed;
-    readonly Label folderText, status, closeX;
+    readonly TextBox folderText;
+    readonly Label status, closeX;
     readonly RoundButton change, install;
     readonly SlimBar bar;
     readonly Panel folderCard;
@@ -131,12 +132,12 @@ class SetupForm : Form {
             using (var path = Theme.Round(new RectangleF(0.5f, 0.5f, folderCard.Width - 1.5f, folderCard.Height - 1.5f), 10))
             using (var b = new SolidBrush(Theme.Card)) using (var pen = new Pen(Theme.Line)) { e.Graphics.FillPath(b, path); e.Graphics.DrawPath(pen, path); }
         };
-        folderText = new Label { AutoSize = false, AutoEllipsis = true, Location = new Point(14, 2), Size = new Size(362, 44), TextAlign = ContentAlignment.MiddleLeft,
-                                 BackColor = Theme.Card, ForeColor = Theme.Fg, Cursor = Cursors.Hand };
+        folderText = new TextBox { BorderStyle = BorderStyle.None, Location = new Point(14, 14), Size = new Size(362, 22),
+                                   BackColor = Theme.Card, ForeColor = Theme.Fg, Font = new Font("Segoe UI", 9.75f) };
+        folderText.TextChanged += (s, e) => { root = folderText.Text.Trim().TrimEnd('\\'); };
         change = new RoundButton("Değiştir…", Theme.Gray, Theme.GrayHover) { Location = new Point(386, 8), Size = new Size(96, 32), Font = new Font("Segoe UI", 9.5f) };
         change.BackColor = Theme.Card;
         change.Click += (s, e) => PickFolder();
-        folderText.Click += (s, e) => PickFolder();
         folderCard.Controls.Add(folderText); folderCard.Controls.Add(change);
         Controls.Add(folderCard);
 
@@ -178,7 +179,33 @@ class SetupForm : Form {
         RemoveTempCopy();
     }
 
-    void SetFolder(string path) { root = path.Trim().TrimEnd('\\'); folderText.Text = root; }
+    void SetFolder(string path) {
+        root = path.Trim().TrimEnd('\\');
+        if (folderText.Text != root) folderText.Text = root;
+    }
+
+    static string ValidateFolder(string path) {
+        if (string.IsNullOrWhiteSpace(path) || path.Length < 4) return "Bir klasör yolu gir (ör. D:\\RefBoard).";
+        if (path.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return "Klasör yolunda geçersiz karakter var.";
+        int colon = path.IndexOf(':');
+        if (colon != 1 || !char.IsLetter(path[0])) return "Tam bir sürücü yolu gir (ör. D:\\RefBoard).";
+        string rest = path.Substring(2);
+        if (rest.IndexOfAny(new[] { '*', '?', '"', '<', '>', '|', ':' }) >= 0) return "Klasör yolunda geçersiz karakter var.";
+        try {
+            string full = Path.GetFullPath(path);
+            string drive = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(drive) || !Directory.Exists(drive)) return "Sürücü bulunamadı: " + (drive ?? path);
+            string probeDir = full;
+            while (!string.IsNullOrEmpty(probeDir) && !Directory.Exists(probeDir)) probeDir = Path.GetDirectoryName(probeDir);
+            if (string.IsNullOrEmpty(probeDir) || !Directory.Exists(probeDir)) return "Bu konuma erişilemiyor.";
+            string testFile = Path.Combine(probeDir, ".refboard_write_test_" + Guid.NewGuid().ToString("N").Substring(0, 6));
+            File.WriteAllText(testFile, "ok");
+            File.Delete(testFile);
+            return null;
+        } catch {
+            return "Klasör yolu geçersiz veya bu konuma yazma izni yok.";
+        }
+    }
 
     void Prefill() {
         string def = Path.Combine(LocalApp, "Programs", "RefBoard");
@@ -214,9 +241,14 @@ class SetupForm : Form {
 
     void Start() {
         if (busy) return;
-        if (root.Length < 4 || !Path.IsPathRooted(root)) { status.ForeColor = Color.FromArgb(251, 191, 36); status.Text = "Bir klasör seç (ör. D:\\RefBoard)."; return; }
+        root = folderText.Text.Trim().TrimEnd('\\');
+        string err = ValidateFolder(root);
+        if (err != null) { status.ForeColor = Color.FromArgb(251, 191, 36); status.Text = err; folderText.Focus(); return; }
+        root = Path.GetFullPath(root).TrimEnd('\\');
+        SetFolder(root);
         busy = true;
         install.Enabled = change.Enabled = false;
+        folderText.ReadOnly = true;
         install.Text = "Kuruluyor…";
         closeX.Visible = false;
         bar.Value = 0; bar.Visible = true;
@@ -236,6 +268,7 @@ class SetupForm : Form {
                     status.ForeColor = Color.FromArgb(248, 113, 113);
                     status.Text = "Kurulamadı: " + ex.Message;
                     install.Enabled = change.Enabled = true; install.Text = "Tekrar dene";
+                    folderText.ReadOnly = false;
                     closeX.Visible = true;
                 }));
             }

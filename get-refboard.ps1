@@ -33,7 +33,31 @@ try {
 
     $a = @('--setup', '--cleanup', "`"$dir`"")
     if ($env:REFBOARD_FEED) { $a += @('--feed', "`"$feed`"") }
-    Start-Process -FilePath (Join-Path $dir 'shell\RefBoard.exe') -ArgumentList $a -WorkingDirectory (Join-Path $dir 'shell')
+    $proc = Start-Process -FilePath (Join-Path $dir 'shell\RefBoard.exe') -ArgumentList $a -WorkingDirectory (Join-Path $dir 'shell') -PassThru
+    for ($i = 0; $i -lt 40; $i++) {
+        Start-Sleep -Milliseconds 100
+        try {
+            $proc.Refresh()
+            if ($proc.HasExited -or $proc.MainWindowHandle -ne [IntPtr]::Zero) { break }
+        } catch { break }
+    }
+    if ($env:REFBOARD_SETUP_SANDBOX -ne '1') {
+        try {
+            $me = Get-CimInstance Win32_Process -Filter "ProcessId=$PID" -ErrorAction SilentlyContinue
+            if ($me -and $me.ParentProcessId) {
+                $parent = Get-Process -Id $me.ParentProcessId -ErrorAction SilentlyContinue
+                if ($parent -and $parent.ProcessName -match '^(cmd|powershell|pwsh)$') {
+                    Stop-Process -Id $parent.Id -Force -ErrorAction SilentlyContinue
+                }
+            }
+        } catch { }
+        try {
+            Add-Type -Namespace RefBoardWin -Name ConsoleClose -MemberDefinition '[DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);' -ErrorAction SilentlyContinue
+            $cw = [RefBoardWin.ConsoleClose]::GetConsoleWindow()
+            if ($cw -ne [IntPtr]::Zero) { [void][RefBoardWin.ConsoleClose]::PostMessage($cw, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
+        } catch { }
+        [Environment]::Exit(0)
+    }
     Write-Host 'Kurulum penceresi açıldı. Bu pencereyi kapatabilirsin.' -ForegroundColor Green
 } catch {
     Write-Host "Kurulum başlatılamadı: $($_.Exception.Message)" -ForegroundColor Red

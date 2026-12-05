@@ -102,7 +102,7 @@ def _start_server() -> None:
     _die("Sunucu 15 sn içinde başlamadı. 'python server.py' ile elle başlatıp hatayı kontrol edin.", 2)
 
 
-_AGENT_PROCS = (("claude", "claude"), ("antigravity", "antigravity"), ("gemini", "gemini"),
+_AGENT_PROCS = (("claude", "claude"), ("antigravity", "gemini"), ("gemini", "gemini"),
                 ("codex", "codex"), ("kiro", "kiro"), ("cursor", "cursor"), ("windsurf", "windsurf"))
 # Shells/runtimes between the agent and this script: never the agent itself.
 _NOT_AGENT = {"python.exe", "pythonw.exe", "py.exe", "uv.exe", "cmd.exe", "powershell.exe", "pwsh.exe",
@@ -157,7 +157,7 @@ def _detect_actor() -> str:
         return "claude"
     keys = [k.upper() for k in os.environ]
     if any(k.startswith("ANTIGRAVITY") for k in keys):
-        return "antigravity"
+        return "gemini"
     if os.environ.get("GEMINI_CLI") or any(k.startswith("GEMINI_CLI") for k in keys):
         return "gemini"
     if any(k.startswith("CODEX_") for k in keys):
@@ -280,16 +280,33 @@ def cmd_projects(args):
 
 
 def cmd_assets(args):
+    if args.dupes:
+        res = _req("GET", "/api/assets/dupes", params={"threshold": args.threshold})
+        if args.json:
+            return _emit(res)
+        groups = res.get("groups") or []
+        if not groups:
+            print("Benzer/kopya görsel bulunamadı.")
+            return
+        print(f"{len(groups)} benzer görsel grubu bulundu (threshold={res['threshold']}):")
+        dupe_ids: list[str] = []
+        for gi, grp in enumerate(groups, start=1):
+            print(f"  Grup #{gi}: " + ", ".join(f"{a['id']} ({a['width']}x{a['height']})" for a in grp))
+            dupe_ids.extend(a["id"] for a in grp)
+        if not args.no_sheet:
+            _sheet(dupe_ids[:60], cell=args.cell or 220, meta=True)
+        return
+
     params = {}
     if args.search:
         params["q"] = args.search
     if args.board:
         params["board"] = args.board
     assets = _req("GET", "/api/assets", params=params)["assets"]
-    if args.unused:
+    if args.unused or args.used:
         b = _req("GET", f"/api/projects/{_project(args)}/board")["board"]
         used = {it["asset_id"] for it in (b.get("items") or [])}
-        assets = [a for a in assets if a["id"] not in used]
+        assets = [a for a in assets if (a["id"] in used if args.used else a["id"] not in used)]
     if args.limit:
         assets = assets[: args.limit]
     for a in assets:
@@ -298,8 +315,72 @@ def cmd_assets(args):
         return _emit({"count": len(assets), "assets": assets})
     print(f"Toplam: {len(assets)} görsel  (id | boyut | başlık)")
     for a in assets:
-        print(f"  {a['id']} | {a['width']}x{a['height']} | {a['title'][:50]}")
-    _sheet([a["id"] for a in assets[:60]])
+        col_txt = f" [{a['collection']}]" if a.get("collection") else ""
+        print(f"  {a['id']} | {a['width']}x{a['height']} | {a['title'][:50]}{col_txt}")
+    if args.no_sheet or not assets:
+        return
+    paginated = bool(args.all or args.used or args.sheet_size)
+    if paginated:
+        page_sz = max(1, min(60, args.sheet_size or 25))
+        cell = args.cell or 300
+        _sheets_paginated([a["id"] for a in assets], page_size=page_sz, cell=cell, meta=True)
+    else:
+        _sheet([a["id"] for a in assets[:60]], cell=args.cell or 200, meta=args.meta)
+
+
+def _item_flags(it: dict) -> str:
+    flags = []
+    if it.get("is_primary"):
+        flags.append("★")
+    if it.get("grayscale"):
+        flags.append("gri")
+    if it.get("flip_x"):
+        flags.append("çevrik")
+    op = it.get("opacity", 1.0)
+    if op is not None and float(op) < 0.995:
+        flags.append(f"op={float(op):.2f}".rstrip("0").rstrip("."))
+    fb = (it.get("feedback") or "").strip().lower()
+    if fb == "approve":
+        flags.append("✓")
+    elif fb == "reject":
+        flags.append("✕")
+    elif fb == "star":
+        flags.append("★fb")
+    if (it.get("note") or "").strip():
+        flags.append("not")
+    return "".join(f"[{f}]" for f in flags)
+
+
+def _match_where(it: dict, expr: str, is_unassigned: bool = False) -> bool:
+    for raw_tok in (expr or "").split(","):
+        tok = raw_tok.strip().lower()
+        if not tok:
+            continue
+        if tok == "grayscale":
+            if not it.get("grayscale"):
+                return False
+        elif tok in ("primary", "is_primary"):
+            if not it.get("is_primary"):
+                return False
+        elif tok in ("flip_x", "flipped"):
+            if not it.get("flip_x"):
+                return False
+        elif tok in ("has_note", "note"):
+            if not (it.get("note") or "").strip():
+                return False
+        elif tok == "opacity<1":
+            if not (it.get("opacity") is not None and float(it.get("opacity")) < 0.995):
+                return False
+        elif tok == "unassigned":
+            if not is_unassigned:
+                return False
+        elif tok.startswith("feedback="):
+            want = tok.split("=", 1)[1].strip()
+            if (it.get("feedback") or "").strip().lower() != want:
+                return False
+        else:
+            _die(f"Bilinmeyen --where filtresi: {tok!r}. Geçerliler: grayscale, primary, flip_x, has_note, opacity<1, unassigned, feedback=approve|reject|star")
+    return True
 
 
 def cmd_board(args):
@@ -313,25 +394,34 @@ def cmd_board(args):
         cx, cy = o["x"] + o["w"] * 0.5, o["y"] + o["h"] * 0.5
         return f["x"] <= cx <= f["x"] + f["w"] and f["y"] <= cy <= f["y"] + f["h"]
 
+    def item_dict(it: dict) -> dict:
+        return {
+            "id": it["id"], "asset_id": it["asset_id"],
+            "title": (assets.get(it["asset_id"]) or {}).get("title", ""),
+            "z": it.get("z", 1), "is_primary": bool(it.get("is_primary")),
+            "grayscale": bool(it.get("grayscale")), "flip_x": bool(it.get("flip_x")),
+            "opacity": float(it.get("opacity", 1.0) if it.get("opacity") is not None else 1.0),
+            "feedback": it.get("feedback") or "",
+            "note": it.get("note", ""), "rect": [it["x"], it["y"], it["w"], it["h"]],
+        }
+
     assigned: set[str] = set()
     frame_summary = []
+    where = getattr(args, "where", None) or ""
     for f in frames:
         f_items = [it for it in items if it["id"] not in assigned and in_frame(it, f)]
         assigned.update(it["id"] for it in f_items)
+        if where:
+            f_items = [it for it in f_items if _match_where(it, where, is_unassigned=False)]
         frame_summary.append({
             "id": f["id"], "title": f["title"], "subtitle": f.get("subtitle", ""),
             "rect": [f["x"], f["y"], f["w"], f["h"]], "color": f.get("color"),
-            "items": [
-                {
-                    "id": it["id"], "asset_id": it["asset_id"],
-                    "title": (assets.get(it["asset_id"]) or {}).get("title", ""),
-                    "z": it.get("z", 1), "is_primary": bool(it.get("is_primary")),
-                    "note": it.get("note", ""), "rect": [it["x"], it["y"], it["w"], it["h"]],
-                }
-                for it in sorted(f_items, key=lambda x: x.get("z", 0))
-            ],
+            "items": [item_dict(it) for it in sorted(f_items, key=lambda x: x.get("z", 0))],
         })
     unassigned = [it for it in items if it["id"] not in assigned]
+    if where:
+        unassigned = [it for it in unassigned if _match_where(it, where, is_unassigned=True)]
+        frame_summary = [fs for fs in frame_summary if fs["items"]]
     if args.frame:
         frame_summary = [fs for fs in frame_summary if fs["id"] == args.frame]
         if not frame_summary:
@@ -352,21 +442,69 @@ def cmd_board(args):
         if args.brief:
             continue
         for it in fs["items"]:
-            star = "★" if it["is_primary"] else " "
-            print(f"  {star} {it['id']} asset={it['asset_id']} z={it['z']} rect={tuple(it['rect'])} | {it['note'] or it['title'][:50]}")
+            fstr = _item_flags(it)
+            print(f"  {it['id']} asset={it['asset_id']} z={it['z']} rect={tuple(it['rect'])} {fstr} | {it['note'] or it['title'][:50]}")
     if unassigned:
         print(f"\n[Çerçeve dışı] {len(unassigned)} görsel")
         for it in ([] if args.brief else unassigned):
-            print(f"    {it['id']} asset={it['asset_id']} rect=({it['x']},{it['y']},{it['w']},{it['h']})")
-    if notes:
+            fstr = _item_flags(it)
+            print(f"    {it['id']} asset={it['asset_id']} rect=({it['x']},{it['y']},{it['w']},{it['h']}) {fstr}")
+    if notes and not where:
         print(f"\n[Notlar]")
         for n in notes:
             txt = n.get("text", "").replace("\n", " / ")
-            print(f"    {n['id']} rect=({n['x']},{n['y']},{n['w']},{n['h']}) | {txt[:70]}")
-    if arrows:
+            kind_lbl = "[başlık] " if n.get("kind") == "heading" else ""
+            print(f"    {n['id']} {kind_lbl}rect=({n['x']},{n['y']},{n['w']},{n['h']}) | {txt[:70]}")
+    if arrows and not where:
         print(f"\n[Oklar]")
         for a in arrows:
-            print(f"    {a['id']}: {a['from']} → {a['to']} {a.get('label', '')}")
+            st = f" ({a['style']})" if a.get("style") and a.get("style") != "curve" else ""
+            print(f"    {a['id']}: {a['from']} → {a['to']}{st} {a.get('label', '')}")
+
+
+def cmd_items(args):
+    pid = _project(args)
+    b = _req("GET", f"/api/projects/{pid}/board")["board"]
+    assets = {a["id"]: a for a in _req("GET", "/api/assets")["assets"]}
+    frames = b.get("frames") or []
+
+    def frame_of(it):
+        cx, cy = it["x"] + it["w"] * 0.5, it["y"] + it["h"] * 0.5
+        for f in frames:
+            if f["x"] <= cx <= f["x"] + f["w"] and f["y"] <= cy <= f["y"] + f["h"]:
+                return f["id"]
+        return None
+
+    out = []
+    for it in sorted(b.get("items") or [], key=lambda x: x.get("z", 0)):
+        fid = frame_of(it)
+        if args.frame and fid != args.frame:
+            continue
+        if args.grayscale and not it.get("grayscale"):
+            continue
+        if args.primary and not it.get("is_primary"):
+            continue
+        if args.flip_x and not it.get("flip_x"):
+            continue
+        if args.has_note and not (it.get("note") or "").strip():
+            continue
+        if args.feedback and (it.get("feedback") or "").strip().lower() != args.feedback.lower():
+            continue
+        out.append({
+            **it,
+            "frame_id": fid,
+            "title": (assets.get(it.get("asset_id")) or {}).get("title", ""),
+        })
+    if args.json:
+        return _emit({"count": len(out), "items": out})
+    if not out:
+        print("Eşleşen görsel yok.")
+        return
+    print(f"{len(out)} eşleşen görsel:")
+    for it in out:
+        fstr = _item_flags(it)
+        print(f"  {it['id']} [{it['frame_id'] or 'serbest'}] asset={it['asset_id']} z={it.get('z', 1)} "
+              f"rect=({it['x']},{it['y']},{it['w']},{it['h']}) {fstr} | {it.get('note') or it['title'][:50]}")
 
 
 def cmd_lint(args):
@@ -380,14 +518,15 @@ def cmd_lint(args):
 
 # --- mutations ---
 
-def _run_actions(args, actions: list[dict], summary: str):
+def _run_actions(args, actions: list[dict], summary: str, dry_run: bool = False):
     res = _req(
         "POST", f"/api/projects/{_project(args)}/actions",
-        json={"actor": args.actor, "summary": summary, "actions": actions},
+        json={"actor": args.actor, "summary": summary, "actions": actions, "dry_run": dry_run},
     )
     if args.json:
-        return _emit({k: res[k] for k in ("ok", "results", "warnings", "rev")})
-    print(f"OK ({len(actions)} işlem): " + "; ".join(
+        return _emit({k: res[k] for k in ("ok", "results", "warnings", "rev") if k in res})
+    tag = "DRY-RUN OK" if dry_run else "OK"
+    print(f"{tag} ({len(actions)} işlem): " + "; ".join(
         ", ".join(f"{k}={v}" for k, v in r.items()) for r in res["results"]))
     _print_warnings(res.get("warnings") or [])
 
@@ -418,7 +557,7 @@ def cmd_move(args):
 
 
 def cmd_update_item(args):
-    op = _opt({"type": "update_item", "item_id": args.item_id}, args, "note", "x", "y", "w", "h", "z", "opacity")
+    op = _opt({"type": "update_item", "item_id": args.item_id}, args, "note", "x", "y", "w", "h", "z", "opacity", "feedback")
     for flag, key in (("primary", "is_primary"), ("grayscale", "grayscale"), ("flip_x", "flip_x")):
         if getattr(args, flag):
             op[key] = True
@@ -450,7 +589,31 @@ def cmd_frame_add(args):
 def cmd_frame_update(args):
     op = _opt({"type": "update_frame", "frame_id": args.frame_id}, args,
               "title", "subtitle", "color", "x", "y", "w", "h", "bg_opacity")
+    if args.with_items:
+        op["with_items"] = True
     _run_actions(args, [op], f"Çerçeve güncellendi: {args.frame_id}")
+
+
+def cmd_frame_move(args):
+    op = _opt({"type": "move_frame", "frame_id": args.frame_id}, args, "dx", "dy", "x", "y")
+    _run_actions(args, [op], f"Çerçeve taşındı: {args.frame_id}")
+
+
+def cmd_layout_frames(args):
+    op = {"type": "layout_frames", "gap_x": args.gap_x, "gap_y": args.gap_y}
+    if args.frames:
+        op["frame_ids"] = args.frames
+    _run_actions(args, [op], "Çerçeveler hizalandı")
+
+
+def cmd_clear_board(args):
+    op = {"type": "clear_board", "keep_frames": bool(args.keep_frames), "keep_notes": bool(args.keep_notes)}
+    _run_actions(args, [op], "Pano temizlendi")
+
+
+def cmd_heading_add(args):
+    op = {"type": "create_heading", "text": args.text, "x": args.x, "y": args.y, "w": args.w, "h": args.h, "color": args.color}
+    _run_actions(args, [op], f"Bölüm başlığı eklendi: {args.text[:30]}")
 
 
 def cmd_frame_delete(args):
@@ -463,14 +626,27 @@ def cmd_grayscale_all(args):
                  f"Gri ton modu: {'açık' if enabled else 'kapalı'}")
 
 
+def _parse_h_arg(val):
+    if val is None:
+        return None
+    if str(val).strip().lower() == "auto":
+        return "auto"
+    try:
+        return int(val)
+    except ValueError:
+        _die(f"Geçersiz --h değeri: {val!r} (sayı veya 'auto' olmalı)")
+
+
 def cmd_note_add(args):
     op = {"type": "create_note", "text": args.text, "x": args.x, "y": args.y,
-          "w": args.w, "h": args.h, "color": args.color}
+          "w": args.w, "h": _parse_h_arg(args.h), "color": args.color}
     _run_actions(args, [op], "Not eklendi")
 
 
 def cmd_note_update(args):
-    op = _opt({"type": "update_note", "note_id": args.note_id}, args, "text", "x", "y", "w", "h", "color")
+    op = _opt({"type": "update_note", "note_id": args.note_id}, args, "text", "x", "y", "w", "color")
+    if args.h is not None:
+        op["h"] = _parse_h_arg(args.h)
     _run_actions(args, [op], f"Not güncellendi: {args.note_id}")
 
 
@@ -479,8 +655,9 @@ def cmd_note_delete(args):
 
 
 def cmd_arrow_add(args):
-    _run_actions(args, [{"type": "create_arrow", "from": args.src, "to": args.dst, "label": args.label or ""}],
-                 f"Bağlantı eklendi: {args.src} -> {args.dst}")
+    op = {"type": "create_arrow", "from": args.src, "to": args.dst, "label": args.label or "",
+          "style": args.style, "from_side": args.from_side, "to_side": args.to_side}
+    _run_actions(args, [op], f"Bağlantı eklendi: {args.src} -> {args.dst}")
 
 
 def cmd_arrow_delete(args):
@@ -501,7 +678,7 @@ def cmd_batch(args):
         _die(f"Batch JSON geçersiz: {e}")
     if not isinstance(payload, list) or not payload:
         _die('Batch dosyası boş olmayan bir JSON dizisi olmalı: [ {"type": "create_frame", ...}, ... ]')
-    _run_actions(args, payload, f"Toplu işlem ({len(payload)})")
+    _run_actions(args, payload, f"Toplu işlem ({len(payload)})", dry_run=bool(args.dry_run))
 
 
 def cmd_project_create(args):
@@ -534,22 +711,32 @@ def _wait_job(job_id: str, timeout_s: int = 900) -> dict:
     _die(f"İçe aktarma {timeout_s} sn'de bitmedi (iş arka planda sürüyor: {job_id}).")
 
 
-def _print_job(args, st: dict) -> None:
+def _print_job(args, st: dict, *, want_sheet: bool = True, paginated_if_large: bool = False) -> None:
     if args.json:
         return _emit({k: st.get(k) for k in ("status", "message", "board_name", "added", "skipped", "failed", "assets")})
     if st["status"] == "error":
         _die(st.get("message") or "İçe aktarma başarısız.")
     print(st.get("message", ""))
-    for a in st.get("assets") or []:
+    assets = st.get("assets") or []
+    for a in assets:
         print(f"  {a['id']} | {a['width']}x{a['height']} | {a['title'][:60]}")
-    _sheet([a["id"] for a in st.get("assets") or []])
+    if not want_sheet or not assets:
+        return
+    ids = [a["id"] for a in assets]
+    if paginated_if_large and len(ids) > 25:
+        _sheets_paginated(ids, page_size=25, cell=300, meta=True)
+    else:
+        _sheet(ids, meta=True)
 
 
-def _sheet(ids: list[str], out: str | None = None, cell: int = 200) -> None:
+def _sheet(ids: list[str], out: str | None = None, cell: int = 200, meta: bool = False) -> None:
     """Writes a labelled thumbnail grid of `ids` and prints its path (open it to see them all at once)."""
     if not ids:
         return
-    data = _req("GET", "/api/assets/sheet", params={"ids": ",".join(ids), "cell": cell}, timeout=60)["bytes"]
+    params = {"ids": ",".join(ids), "cell": cell}
+    if meta:
+        params["meta"] = "true"
+    data = _req("GET", "/api/assets/sheet", params=params, timeout=60)["bytes"]
     if out:
         path = Path(out)
     else:
@@ -565,15 +752,31 @@ def _sheet(ids: list[str], out: str | None = None, cell: int = 200) -> None:
     print(f"Önizleme (hepsi tek görselde, id etiketli): {path.resolve()}")
 
 
+def _sheets_paginated(ids: list[str], page_size: int = 25, cell: int = 300, meta: bool = True, out_dir: str | None = None) -> None:
+    """Writes paginated contact sheets (sheet_1.png .. sheet_N.png) for large libraries."""
+    if not ids:
+        return
+    base_dir = Path(out_dir) if out_dir else (Path(tempfile.gettempdir()) / "refboard" / f"sheets_{hashlib.sha1(','.join(ids).encode()).hexdigest()[:8]}")
+    base_dir.mkdir(parents=True, exist_ok=True)
+    total_pages = -(-len(ids) // page_size)
+    for page_idx in range(total_pages):
+        chunk = ids[page_idx * page_size:(page_idx + 1) * page_size]
+        params = {"ids": ",".join(chunk), "cell": cell, "meta": str(meta).lower(), "cols": 5}
+        data = _req("GET", "/api/assets/sheet", params=params, timeout=90)["bytes"]
+        p = base_dir / f"sheet_{page_idx + 1}.png"
+        p.write_bytes(data)
+        print(f"Sayfa {page_idx + 1}/{total_pages} ({len(chunk)} görsel): {p.resolve()}")
+
+
 def cmd_sheet(args):
-    _sheet(args.asset_ids, args.out, args.cell)
+    _sheet(args.asset_ids, args.out, args.cell, meta=args.meta)
 
 
-def _run_pinterest_job(args, body: dict) -> None:
+def _run_pinterest_job(args, body: dict) -> dict:
     body = {k: v for k, v in body.items() if v not in (None, "", False)}
     body["tags"] = args.tags or []
     res = _req("POST", "/api/import/pinterest", json=body, timeout=60)
-    _print_job(args, _wait_job(res["job_id"]))
+    return _wait_job(res["job_id"])
 
 
 def cmd_pin(args):
@@ -598,13 +801,50 @@ def cmd_pin(args):
 
 def cmd_pin_board(args):
     """Whole board, one section, first/random N, or a slice (--offset)."""
-    _run_pinterest_job(args, {"url": args.url, "section": args.section, "count": args.count,
-                              "random": args.random, "offset": args.offset})
+    st = _run_pinterest_job(args, {"url": args.url, "section": args.section, "count": args.count,
+                                   "random": args.random, "offset": args.offset})
+    assets = st.get("assets") or []
+    want_sheet = bool(args.sheet) or (not args.no_sheet and len(assets) <= 25)
+    _print_job(args, st, want_sheet=want_sheet, paginated_if_large=bool(args.sheet))
+    if not args.json and not args.sheet and not args.no_sheet and len(assets) > 25:
+        print(f"Not: {len(assets)} görsel indirildi; sayfalı sheet için 'assets --all --sheet-size 25' (veya pin-board --sheet) kullan.")
 
 
 def cmd_pin_search(args):
-    _run_pinterest_job(args, {"query": args.query, "count": args.count, "random": args.random,
-                              "offset": args.offset})
+    queries = args.queries
+    if len(queries) == 1:
+        st = _run_pinterest_job(args, {"query": queries[0], "count": args.count, "random": args.random,
+                                       "offset": args.offset})
+        _print_job(args, st, want_sheet=not args.no_sheet)
+        return
+    # Multi-query parallel search -> single combined sectioned sheet
+    jobs = []
+    for q in queries:
+        body = {"query": q, "count": args.count, "random": args.random, "offset": args.offset, "tags": args.tags or []}
+        body = {k: v for k, v in body.items() if v not in (None, "", False)}
+        res = _req("POST", "/api/import/pinterest", json=body, timeout=60)
+        jobs.append((q, res["job_id"]))
+    results = [(q, _wait_job(jid)) for q, jid in jobs]
+    if args.json:
+        return _emit([{"query": q, **{k: st.get(k) for k in ("status", "message", "added", "skipped", "failed", "assets")}} for q, st in results])
+    sections = []
+    for q, st in results:
+        if st["status"] == "error":
+            print(f"UYARI ({q}): {st.get('message')}")
+            continue
+        print(f"[{q}] {st.get('message', '')}")
+        assets = st.get("assets") or []
+        for a in assets:
+            print(f"  {a['id']} | {a['width']}x{a['height']} | {a['title'][:60]}")
+        if assets:
+            sections.append({"title": q, "ids": [a["id"] for a in assets]})
+    if sections and not args.no_sheet:
+        data = _req("POST", "/api/assets/sheet", json={"sections": sections, "cell": 220, "meta": True, "cols": 5}, timeout=120)["bytes"]
+        tmp = Path(tempfile.gettempdir()) / "refboard"
+        tmp.mkdir(parents=True, exist_ok=True)
+        path = tmp / f"search_{hashlib.sha1(','.join(queries).encode()).hexdigest()[:8]}.png"
+        path.write_bytes(data)
+        print(f"Birleşik önizleme ({len(sections)} sorgu, id + oran + palet): {path.resolve()}")
 
 
 def cmd_pin_sections(args):
@@ -734,6 +974,31 @@ def cmd_export_png(args):
     _save_png(args, params, 180, "PNG kaydedildi")
 
 
+def cmd_export_brief(args):
+    body = {"frame_id": args.frame}
+    if args.out:
+        body["out_dir"] = args.out
+    res = _req("POST", f"/api/projects/{_project(args)}/export/brief", json=body, timeout=180)
+    if args.json:
+        return _emit(res)
+    print(f"Brief hazır ({res['image_count']} görsel): {res['brief_path']}")
+    print(f"  Çerçeve görseli: {res['frame_png']}")
+    if res.get("palette"):
+        print("  Palet: " + ", ".join(c["hex"] for c in res["palette"]))
+
+
+def cmd_palette(args):
+    body = {"count": args.count, "place": bool(args.place), "actor": args.actor}
+    if args.frame:
+        body["frame_id"] = args.frame
+    res = _req("POST", f"/api/projects/{_project(args)}/palette", json=body, timeout=60)
+    if args.json:
+        return _emit(res)
+    print("Dominant palet: " + ", ".join(f"{c['hex']} ({round(c['pct']*100)}%)" for c in res["colors"]))
+    if res.get("placed_item"):
+        print(f"Panoya eklendi: {res['placed_item']['id']} (asset={res['asset_id']})")
+
+
 def _render_view(args, targets: list[str] | None = None, region: str | None = None) -> None:
     """Render (part of) the board with id labels to a PNG the agent can open."""
     pid = _project(args)
@@ -820,12 +1085,28 @@ def main():
 
     s = add("assets", cmd_assets, "Kütüphane görselleri")
     s.add_argument("--unused", action="store_true", help="Projede kullanılmayanlar")
+    s.add_argument("--used", action="store_true", help="Bu projede kullanılanlar")
+    s.add_argument("--all", action="store_true", help="Tümünü sayfalı sheet ile göster (varsayılan 25'li)")
+    s.add_argument("--sheet-size", type=int, help="Sayfa başına görsel sayısı (ör. 25)")
+    s.add_argument("--cell", type=int, help="Sheet hücre boyutu px")
+    s.add_argument("--meta", action="store_true", help="Oran ve dominant renk şeridi ekle")
+    s.add_argument("--no-sheet", action="store_true", help="Sheet PNG üretme")
+    s.add_argument("--dupes", action="store_true", help="Benzer/kopya görselleri bul (dHash)")
+    s.add_argument("--threshold", type=int, default=8, help="Benzerlik eşiği (0-20, varsayılan 8)")
     s.add_argument("--search", "-s")
     s.add_argument("--board", "-b")
     s.add_argument("--limit", type=int)
     s = add("board", cmd_board, "Pano içeriği (id, rect, başlık)")
     s.add_argument("--frame", help="Yalnızca bu çerçeve")
     s.add_argument("--brief", action="store_true", help="Yalnızca çerçeve özetleri")
+    s.add_argument("--where", help="Özellik filtresi: grayscale,primary,flip_x,has_note,opacity<1,feedback=approve")
+    s = add("items", cmd_items, "Görselleri özelliklerine göre filtrele")
+    s.add_argument("--frame", help="Yalnızca bu çerçeve")
+    s.add_argument("--grayscale", action="store_true")
+    s.add_argument("--primary", action="store_true")
+    s.add_argument("--flip-x", action="store_true")
+    s.add_argument("--has-note", action="store_true")
+    s.add_argument("--feedback", choices=["approve", "reject", "star"])
     add("lint", cmd_lint, "Çakışma/taşma denetimi")
     add("release", cmd_release, "İş bitti: projeyi diğer ajanlara bırak")
     s = add("register", cmd_register, "RefBoard'un tanımadığı bir ajan kendini tanıtır (bir kez)")
@@ -854,6 +1135,7 @@ def main():
     for k in ("x", "y", "w", "h", "z"):
         s.add_argument(f"--{k}", type=int)
     s.add_argument("--opacity", type=float)
+    s.add_argument("--feedback", choices=["approve", "reject", "star", "none"])
     for flag in ("primary", "grayscale", "flip-x"):
         s.add_argument(f"--{flag}", action="store_true")
         s.add_argument(f"--no-{flag}", action="store_true")
@@ -881,23 +1163,43 @@ def main():
     for k in ("x", "y", "w", "h"):
         s.add_argument(f"--{k}", type=int)
     s.add_argument("--bg-opacity", type=float)
+    s.add_argument("--with-items", action="store_true", help="x/y değişirse içindeki görselleri de taşı")
+    s = add("frame-move", cmd_frame_move, "Çerçeveyi içindeki görsel ve notlarla birlikte taşı")
+    s.add_argument("frame_id")
+    for k in ("dx", "dy", "x", "y"):
+        s.add_argument(f"--{k}", type=int)
+    s = add("layout-frames", cmd_layout_frames, "Çerçeveleri satır/sütun düzenini koruyarak çakışmasız hizala")
+    s.add_argument("--gap-x", type=int, default=180)
+    s.add_argument("--gap-y", type=int, default=220)
+    s.add_argument("--frames", nargs="*")
+    s = add("clear-board", cmd_clear_board, "Panodaki öğeleri temizle (kütüphane kalır, geri alınabilir)")
+    s.add_argument("--keep-frames", action="store_true")
+    s.add_argument("--keep-notes", action="store_true")
     s = add("frame-delete", cmd_frame_delete)
     s.add_argument("frame_id")
 
     s = add("grayscale-all", cmd_grayscale_all)
     s.add_argument("state", choices=["on", "off"])
+    s = add("heading-add", cmd_heading_add, "Büyük bölüm başlığı + ayırıcı çizgi")
+    s.add_argument("text")
+    s.add_argument("--x", type=int, default=0)
+    s.add_argument("--y", type=int, default=0)
+    s.add_argument("--w", type=int, default=1600)
+    s.add_argument("--h", type=int, default=64)
+    s.add_argument("--color", default="#e2e8f0")
     s = add("note-add", cmd_note_add)
     s.add_argument("text")
     s.add_argument("--x", type=int, default=0)
     s.add_argument("--y", type=int, default=0)
     s.add_argument("--w", type=int, default=280)
-    s.add_argument("--h", type=int, default=170)
+    s.add_argument("--h", default="auto", help="Yükseklik px veya 'auto'")
     s.add_argument("--color", default="#fef08a")
     s = add("note-update", cmd_note_update)
     s.add_argument("note_id")
     s.add_argument("--text")
-    for k in ("x", "y", "w", "h"):
+    for k in ("x", "y", "w"):
         s.add_argument(f"--{k}", type=int)
+    s.add_argument("--h", help="Yükseklik px veya 'auto'")
     s.add_argument("--color")
     s = add("note-delete", cmd_note_delete)
     s.add_argument("note_id")
@@ -905,10 +1207,14 @@ def main():
     s.add_argument("src")
     s.add_argument("dst")
     s.add_argument("--label")
+    s.add_argument("--style", default="curve", choices=["curve", "straight", "elbow"])
+    s.add_argument("--from-side", default="auto", choices=["auto", "top", "bottom", "left", "right"])
+    s.add_argument("--to-side", default="auto", choices=["auto", "top", "bottom", "left", "right"])
     s = add("arrow-delete", cmd_arrow_delete)
     s.add_argument("arrow_id")
     s = add("batch", cmd_batch, "JSON işlem listesi (tek geri alma adımı)")
     s.add_argument("file", help="JSON dosyası, satır içi JSON dizisi ya da stdin için '-'")
+    s.add_argument("--dry-run", action="store_true", help="Uygulamadan şema + lint kontrolü yap")
 
     s = add("pin", cmd_pin, "Tek pin(ler): pinterest.com/pin/…, pin.it/…, i.pinimg.com/…")
     s.add_argument("urls", nargs="+")
@@ -919,12 +1225,15 @@ def main():
     s.add_argument("--count", "-n", type=int, help="Kaç pin (varsayılan: hepsi)")
     s.add_argument("--random", action="store_true", help="Rastgele seç")
     s.add_argument("--offset", type=int, default=0, help="Baştan kaç pin atlanacak")
+    s.add_argument("--sheet", action="store_true", help="25'ten büyükse de sayfalı sheet üret")
+    s.add_argument("--no-sheet", action="store_true", help="Sheet PNG üretme")
     s.add_argument("--tags", nargs="*")
-    s = add("pin-search", cmd_pin_search, "Pinterest'te ara ve indir")
-    s.add_argument("query")
+    s = add("pin-search", cmd_pin_search, "Pinterest'te ara ve indir (çoklu sorgu destekler)")
+    s.add_argument("queries", nargs="+")
     s.add_argument("--count", "-n", type=int, default=10)
     s.add_argument("--random", action="store_true", help="İlk sonuçlar arasından rastgele seç")
     s.add_argument("--offset", type=int, default=0)
+    s.add_argument("--no-sheet", action="store_true")
     s.add_argument("--tags", nargs="*")
     s = add("pin-sections", cmd_pin_sections, "Panodaki bölümleri listele")
     s.add_argument("url")
@@ -932,6 +1241,7 @@ def main():
     s.add_argument("asset_ids", nargs="+")
     s.add_argument("--out")
     s.add_argument("--cell", type=int, default=200, help="Hücre px (küçük = az token)")
+    s.add_argument("--meta", action="store_true", help="Oran + dominant palet ekle")
     s = add("import-file", cmd_import_file, "Yerel görsel dosyalarını kütüphaneye ekle")
     s.add_argument("files", nargs="+")
     s.add_argument("--tags", nargs="*")
@@ -953,6 +1263,13 @@ def main():
     s.add_argument("--frame")
     s.add_argument("--max-dim", type=int)
     s.add_argument("--bg", choices=["transparent", "dark"])
+    s = add("export-brief", cmd_export_brief, "Tek çerçeve için ajan brifi (frame.png, brief.md, görseller)")
+    s.add_argument("--frame", required=True)
+    s.add_argument("--out", help="Hedef klasör")
+    s = add("palette", cmd_palette, "Dominant renk paleti çıkar (--place ile panoya ekle)")
+    s.add_argument("--frame", help="Belirli bir çerçeve (boş = tüm pano)")
+    s.add_argument("--count", type=int, default=6)
+    s.add_argument("--place", action="store_true", help="Palet şeridini panoya görsel olarak ekle")
     def view_opts(sp, max_dim):
         sp.add_argument("--out", help="PNG yolu (varsayılan: TEMP/refboard/view_<proje>.png)")
         sp.add_argument("--max-dim", type=int, default=max_dim, help="Uzun kenar px (küçük = az token)")

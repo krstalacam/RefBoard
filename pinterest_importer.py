@@ -106,12 +106,80 @@ def _pick_best_image_url(pin_obj: dict) -> tuple[Optional[str], int, int]:
     return None, 0, 0
 
 
-def _pin_to_record(pin_obj: dict, board_name: str = "", section_name: str = "") -> Optional[dict]:
+def _image_sig_from_url(img_url: str) -> str:
+    m = re.search(r"/([0-9a-f]{32})\.(?:jpg|jpeg|png|webp|gif)", img_url or "", re.I)
+    return m.group(1).lower() if m else ""
+
+
+def _resolve_source_url(
+    pin_obj: dict,
+    pin_id: str,
+    board_url: str,
+    img_url: str,
+    numeric_pin_id: str = "",
+) -> str:
+    """Returns a working canonical URL, never emitting broken encrypted /pin/e1_.../ links."""
+    if numeric_pin_id and numeric_pin_id.isdigit():
+        return f"https://www.pinterest.com/pin/{numeric_pin_id}/"
+    if pin_id and pin_id.isdigit():
+        return f"https://www.pinterest.com/pin/{pin_id}/"
+    seo_url = (pin_obj.get("seo_url") or "").strip()
+    m = re.search(r"/pin/(\d+)", seo_url)
+    if m:
+        return f"https://www.pinterest.com/pin/{m.group(1)}/"
+    link = (pin_obj.get("link") or "").strip()
+    if link.startswith(("http://", "https://")):
+        return link
+    burl = (board_url or (pin_obj.get("board") or {}).get("url") or "").strip()
+    if burl and not burl.startswith("/pin/e1_"):
+        if burl.startswith("/"):
+            return f"https://www.pinterest.com{burl}"
+        if burl.startswith(("http://", "https://")):
+            return burl
+    return img_url
+
+
+def _fetch_pidget_numeric_map(sess: requests.Session, board_url: str) -> dict[str, str]:
+    """Best-effort lookup via Pinterest's public pidgets API for real numeric pin IDs."""
+    parts = [p for p in (board_url or "").strip("/").split("/") if p]
+    if len(parts) < 2:
+        return {}
+    out: dict[str, str] = {}
+    try:
+        r = sess.get(
+            f"https://api.pinterest.com/v3/pidgets/boards/{parts[0]}/{parts[1]}/pins/",
+            timeout=8,
+        )
+        if r.status_code != 200:
+            return {}
+        for p in ((r.json().get("data") or {}).get("pins") or []):
+            pid = str(p.get("id") or "").strip()
+            if not pid.isdigit():
+                continue
+            for spec in (p.get("images") or {}).values():
+                if isinstance(spec, dict) and spec.get("url"):
+                    sig = _image_sig_from_url(spec["url"])
+                    if sig:
+                        out[sig] = pid
+                        break
+    except Exception:
+        pass
+    return out
+
+
+def _pin_to_record(
+    pin_obj: dict,
+    board_name: str = "",
+    section_name: str = "",
+    board_url: str = "",
+    numeric_id_map: Optional[dict[str, str]] = None,
+    force_pin_id: str = "",
+) -> Optional[dict]:
     if not isinstance(pin_obj, dict):
         return None
     if pin_obj.get("type") not in (None, "pin", "story"):
         return None
-    pin_id = str(pin_obj.get("id") or "").strip()
+    pin_id = str(force_pin_id or pin_obj.get("id") or "").strip()
     if not pin_id:
         return None
     img_url, w, h = _pick_best_image_url(pin_obj)
@@ -132,13 +200,9 @@ def _pin_to_record(pin_obj: dict, board_name: str = "", section_name: str = "") 
     if not title:
         title = f"Pin {pin_id[:16]}"
 
-    seo_url = (pin_obj.get("seo_url") or "").strip()
-    if seo_url.startswith("/"):
-        source_url = f"https://www.pinterest.com{seo_url}"
-    elif seo_url.startswith("http"):
-        source_url = seo_url
-    else:
-        source_url = f"https://www.pinterest.com/pin/{pin_id}/"
+    sig = str(pin_obj.get("image_signature") or "").strip().lower() or _image_sig_from_url(img_url)
+    numeric_id = force_pin_id if force_pin_id.isdigit() else ((numeric_id_map or {}).get(sig) or "")
+    source_url = _resolve_source_url(pin_obj, pin_id, board_url, img_url, numeric_pin_id=numeric_id)
 
     tags = []
     if board_name:
@@ -194,7 +258,7 @@ def fetch_single_pin(url: str) -> dict:
     )
     if r_api.status_code == 200:
         p = r_api.json().get("resource_response", {}).get("data") or {}
-        rec = _pin_to_record(p)
+        rec = _pin_to_record(p, force_pin_id=pin_id)
         if rec:
             return rec
 
@@ -258,6 +322,7 @@ def fetch_board_pins(
     initial_pins: dict[str, dict] = {}
     first_bookmark: Optional[str] = None
 
+    pidget_map: dict[str, str] = {}
     for s in scripts:
         if "initialReduxState" not in s:
             continue
@@ -276,9 +341,11 @@ def fetch_board_pins(
                 section_count = int(b.get("section_count") or 0)
                 break
 
+        pidget_map = _fetch_pidget_numeric_map(sess, board_url)
+
         # Collect initial pins from redux state
         for pid, pobj in (irs.get("pins") or {}).items():
-            rec = _pin_to_record(pobj, board_name=board_name)
+            rec = _pin_to_record(pobj, board_name=board_name, board_url=board_url, numeric_id_map=pidget_map)
             if rec:
                 initial_pins[rec["pin_id"]] = rec
 
@@ -290,7 +357,7 @@ def fetch_board_pins(
                 if bm and bm != "-end-":
                     first_bookmark = bm
                 for item in v.get("data") or []:
-                    rec = _pin_to_record(item, board_name=board_name)
+                    rec = _pin_to_record(item, board_name=board_name, board_url=board_url, numeric_id_map=pidget_map)
                     if rec:
                         initial_pins[rec["pin_id"]] = rec
         break
@@ -329,7 +396,7 @@ def fetch_board_pins(
             names = ", ".join(f"'{s['title']}'" for s in secs) or "(bölüm yok)"
             raise RuntimeError(f"Bölüm bulunamadı: '{section}'. Panodaki bölümler: {names}")
         board_name = f"{board_name} / {match['title']}"
-        for rec in _iter_section_pins(sess, match, board_url, board_name, api_headers, max_pins):
+        for rec in _iter_section_pins(sess, match, board_url, board_name, api_headers, max_pins, numeric_id_map=pidget_map):
             add_rec(rec)
         return result()
 
@@ -367,7 +434,7 @@ def fetch_board_pins(
         items = res.get("data") or []
         before_cnt = len(collected)
         for item in items:
-            add_rec(_pin_to_record(item, board_name=board_name))
+            add_rec(_pin_to_record(item, board_name=board_name, board_url=board_url, numeric_id_map=pidget_map))
 
         if progress_cb:
             progress_cb(
@@ -388,7 +455,7 @@ def fetch_board_pins(
     if section_count > 0 and len(collected) < max_pins:
         try:
             for sec in _list_sections(sess, board_id, board_url, api_headers):
-                for rec in _iter_section_pins(sess, sec, board_url, board_name, api_headers, max_pins):
+                for rec in _iter_section_pins(sess, sec, board_url, board_name, api_headers, max_pins, numeric_id_map=pidget_map):
                     if rec["pin_id"] in collected:
                         tags = collected[rec["pin_id"]]["tags"]
                         if sec["title"] and sec["title"] not in tags:
@@ -456,7 +523,7 @@ def _match_section(sections: list[dict], wanted: str) -> Optional[dict]:
     return None
 
 
-def _iter_section_pins(sess, sec: dict, board_url: str, board_name: str, headers: dict, limit: int):
+def _iter_section_pins(sess, sec: dict, board_url: str, board_name: str, headers: dict, limit: int, numeric_id_map: Optional[dict[str, str]] = None):
     bm, n = None, 0
     for _ in range(40):
         opts = {"section_id": sec["id"], "page_size": 50, "field_set_key": "react_grid_pin"}
@@ -471,7 +538,7 @@ def _iter_section_pins(sess, sec: dict, board_url: str, board_name: str, headers
             return
         res = r.json().get("resource_response") or {}
         for item in res.get("data") or []:
-            rec = _pin_to_record(item, board_name=board_name, section_name=sec["title"])
+            rec = _pin_to_record(item, board_name=board_name, section_name=sec["title"], board_url=board_url, numeric_id_map=numeric_id_map)
             if rec:
                 yield rec
                 n += 1

@@ -58,6 +58,27 @@ static class Native {
 
     [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr hWnd);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SHBrowseForFolder(ref BROWSEINFO lpbi);
+
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    public static extern bool SHGetPathFromIDList(IntPtr pidl, System.Text.StringBuilder pszPath);
+
+    [DllImport("ole32.dll")]
+    public static extern void CoTaskMemFree(IntPtr pv);
+}
+
+[StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+struct BROWSEINFO {
+    public IntPtr hwndOwner;
+    public IntPtr pidlRoot;
+    public IntPtr pszDisplayName;
+    public string lpszTitle;
+    public uint ulFlags;
+    public IntPtr lpfn;
+    public IntPtr lParam;
+    public int iImage;
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -191,6 +212,27 @@ static class ModernFolderPicker {
         } catch { }
         finally {
             Marshal.ReleaseComObject(dlg);
+        }
+        return "";
+    }
+
+    // Allows picking EITHER a .zip/.refboard file OR an exported project folder in a single dialog.
+    public static string PickFileOrFolder(IntPtr ownerHwnd, string title) {
+        const uint BIF_NEWDIALOGSTYLE = 0x0040;
+        const uint BIF_NONEWFOLDERBUTTON = 0x0200;
+        const uint BIF_BROWSEINCLUDEFILES = 0x4000;
+        var bi = new BROWSEINFO {
+            hwndOwner = ownerHwnd,
+            lpszTitle = title ?? "RefBoard proje paketi (.zip) veya klasörü seç",
+            ulFlags = BIF_NEWDIALOGSTYLE | BIF_NONEWFOLDERBUTTON | BIF_BROWSEINCLUDEFILES
+        };
+        IntPtr pidl = Native.SHBrowseForFolder(ref bi);
+        if (pidl == IntPtr.Zero) return "";
+        try {
+            var sb = new System.Text.StringBuilder(1024);
+            if (Native.SHGetPathFromIDList(pidl, sb)) return sb.ToString();
+        } finally {
+            Native.CoTaskMemFree(pidl);
         }
         return "";
     }
@@ -486,6 +528,19 @@ class RefBoardForm : Form {
         }
     }
 
+    private bool IsLocalAppUrl(string uri) {
+        Uri u;
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out u)) return false;
+        return (u.Host == "127.0.0.1" || u.Host == "localhost") && u.Port == activePort;
+    }
+
+    private void OpenExternal(string uri) {
+        if (string.IsNullOrEmpty(uri)) return;
+        if (!uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
+            !uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase)) return;
+        try { Process.Start(new ProcessStartInfo(uri) { UseShellExecute = true }); } catch { }
+    }
+
     private async void OnFormLoad(object sender, EventArgs e) {
         await Task.Run(() => EnsureServer());
         try {
@@ -495,6 +550,20 @@ class RefBoardForm : Form {
             await this.webView.EnsureCoreWebView2Async(env);
             this.webView.CoreWebView2.Settings.AreDefaultContextMenusEnabled = true;
             this.webView.CoreWebView2.Settings.IsStatusBarEnabled = false;
+            this.webView.CoreWebView2.NewWindowRequested += (s2, ev) => {
+                if (!IsLocalAppUrl(ev.Uri)) {
+                    ev.Handled = true;
+                    OpenExternal(ev.Uri);
+                }
+            };
+            this.webView.CoreWebView2.NavigationStarting += (s2, ev) => {
+                if (!IsLocalAppUrl(ev.Uri) &&
+                    (ev.Uri.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                     ev.Uri.StartsWith("https://", StringComparison.OrdinalIgnoreCase))) {
+                    ev.Cancel = true;
+                    OpenExternal(ev.Uri);
+                }
+            };
             this.webView.CoreWebView2.WebMessageReceived += OnWebMessage;
             this.webView.Source = new Uri("http://127.0.0.1:" + activePort + "/");
         } catch (Exception ex) {
@@ -543,6 +612,10 @@ class RefBoardForm : Form {
                 ToggleFullscreen();
                 return;
             }
+            if (msg != null && msg.StartsWith("open_external:")) {
+                OpenExternal(msg.Substring("open_external:".Length).Trim());
+                return;
+            }
             if (msg != null && msg.StartsWith("pick_folder:")) {
                 string initDir = msg.Substring("pick_folder:".Length).Trim();
                 if (string.IsNullOrEmpty(initDir) || !Directory.Exists(initDir)) {
@@ -551,6 +624,12 @@ class RefBoardForm : Form {
                 string chosen = ModernFolderPicker.Pick(this.Handle, initDir, "Dışa Aktarma Klasörünü Seç");
                 string escaped = (chosen ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
                 this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnFolderPicked && window.__refboardOnFolderPicked(\"" + escaped + "\");");
+                return;
+            }
+            if (msg == "pick_project") {
+                string chosen = ModernFolderPicker.PickFileOrFolder(this.Handle, "RefBoard proje paketi (.zip) veya klasörünü seç");
+                string escaped = (chosen ?? "").Replace("\\", "\\\\").Replace("\"", "\\\"");
+                this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnProjectPicked && window.__refboardOnProjectPicked(\"" + escaped + "\");");
             }
         } catch { }
     }
@@ -572,6 +651,10 @@ static class Program {
             Environment.ExitCode = SetupForm.Main2(args);
             return;
         }
+        if (Array.IndexOf(args, "--uninstall") >= 0) {  // runs even if RefBoard is open; closes running copies inside UninstallForm
+            Uninstaller.Run(root);
+            return;
+        }
         // One window only: a second launch brings the open window to the front instead.
         bool createdNew;
         // The source-folder copy (development) has its own lock, so it opens next to an installed RefBoard.
@@ -582,10 +665,6 @@ static class Program {
                 bool got = false;
                 if (afterUpdate) { try { got = mutex.WaitOne(20000); } catch (AbandonedMutexException) { got = true; } }
                 if (!got) { FocusExistingWindow(); return; }
-            }
-            if (Array.IndexOf(args, "--uninstall") >= 0) {
-                Uninstaller.Run(root);
-                return;
             }
             if (Install.IsInstalled(root)) {
                 Install.CleanOldFiles(root);

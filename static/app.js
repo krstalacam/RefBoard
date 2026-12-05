@@ -60,6 +60,8 @@
       arrows: [],
     },
     boardMtime: 0,
+    projectsRev: null,
+    assetsRev: null,
     assets: [],
     assetsById: {},
     assetFilterMode: "all",
@@ -102,6 +104,8 @@
     activeProjectName: $("activeProjectName"),
     projectPopover: $("projectPopover"),
     projectList: $("projectList"),
+    btnImportProjectMenu: $("btnImportProjectMenu"),
+    projectZipInput: $("projectZipInput"),
     btnNewProject: $("btnNewProject"),
 
     btnFrameJump: $("btnFrameJump"),
@@ -145,6 +149,7 @@
     dropGhost: $("dropGhost"),
 
     fileUploadInput: $("fileUploadInput"),
+    folderUploadInput: $("folderUploadInput"),
     btnAddFrame: $("btnAddFrame"),
     btnAddNote: $("btnAddNote"),
     btnPackSel: $("btnPackSel"),
@@ -585,16 +590,33 @@
     el.drawerResizer.classList.add("resizing");
   });
 
-  // --- THEME (Syncs WebView2/Edge titlebar theme-color too! #3) ---
-  function applyTheme(theme) {
+  // --- THEME (First run follows OS theme; manual choice persists across OS theme changes) ---
+  const themeMedia = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
+  function systemTheme() { return themeMedia && themeMedia.matches ? "light" : "dark"; }
+  function applyTheme(theme, persist = false) {
     const t = theme === "light" ? "light" : "dark";
     document.documentElement.setAttribute("data-theme", t);
-    localStorage.setItem("refboard_theme", t);
+    if (persist) localStorage.setItem("refboard_theme", t);
     el.themeToggleLabel.textContent = t === "dark" ? "Açık Tema" : "Koyu Tema";
     const meta = $("themeColorMeta");
     if (meta) meta.setAttribute("content", t === "dark" ? "#0a0b0f" : "#eeebe3");
   }
-  applyTheme(localStorage.getItem("refboard_theme") || "dark");
+  const savedTheme = localStorage.getItem("refboard_theme");
+  applyTheme(savedTheme === "light" || savedTheme === "dark" ? savedTheme : systemTheme(), false);
+  if (themeMedia && themeMedia.addEventListener) {
+    themeMedia.addEventListener("change", () => {
+      if (!localStorage.getItem("refboard_theme")) applyTheme(systemTheme(), false);
+    });
+  }
+
+  function openExternalUrl(url) {
+    if (!url || !/^https?:\/\//i.test(url)) return;
+    if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
+      window.chrome.webview.postMessage("open_external:" + url);
+      return;
+    }
+    window.open(url, "_blank", "noopener");
+  }
 
   // --- SAVE / UNDO / REDO / HEALTH POLLING ---
   function scheduleSave(summary = "", immediate = false) {
@@ -710,7 +732,7 @@
       }).catch(() => {});
     } catch (_) { /* body over the keepalive limit: nothing more we can do here */ }
   }
-  const ACTOR_NAMES = { user: "Sen", system: "Başlangıç", claude: "Claude", gemini: "Gemini", antigravity: "Antigravity", codex: "Codex", kiro: "Kiro", cursor: "Cursor", windsurf: "Windsurf", agent: "Ajan" };
+  const ACTOR_NAMES = { user: "Sen", system: "Başlangıç", claude: "Claude", gemini: "Gemini", antigravity: "Gemini", codex: "Codex", kiro: "Kiro", cursor: "Cursor", windsurf: "Windsurf", agent: "Ajan" };
   function actorName(a) { return ACTOR_NAMES[a] || a || "?"; }
 
   function showAgentBanner(a) {
@@ -765,22 +787,40 @@
     }
   }
 
-  // Health & External AI-edit live sync polling (#3)
+  // Health & External AI-edit live sync polling (boards, projects & assets update without refresh)
   setInterval(async () => {
     if (!state.activeProjectId) return;
     try {
       const res = await api(`/api/projects/${state.activeProjectId}/board/rev`);
       showAgentBanner(res.agent);
-      const busy = () => state.isDirty || state.saving || state.editingNoteId || dragOp;
+      if (res.assets_rev != null && state.assetsRev != null && res.assets_rev !== state.assetsRev) {
+        await loadAssets();
+      }
+      if (res.projects_rev != null && state.projectsRev != null && res.projects_rev !== state.projectsRev) {
+        const pRes = await api("/api/projects");
+        state.projects = pRes.projects || [];
+        state.projectsRev = pRes.projects_rev ?? state.projectsRev;
+        renderProjectList();
+        renderAssetFilterChips();
+        if (state.projects.length && !state.projects.some((p) => p.id === state.activeProjectId)) {
+          state.activeProjectId = state.projects[0].id;
+          renderProjectList();
+          await loadBoard(state.activeProjectId);
+          return;
+        }
+      }
+      const busy = () => state.saving || state.editingNoteId || dragOp;
       if (!busy() && res.rev != null && state.boardRev != null && res.rev !== state.boardRev) {
-        if (await loadBoard(state.activeProjectId, true, { skipIf: busy, keepSelection: true })) {
+        if (state.isDirty) {
+          await saveBoardNow();
+        } else if (await loadBoard(state.activeProjectId, true, { skipIf: () => state.isDirty || busy(), keepSelection: true })) {
           toast("Pano güncellendi", "success", 1800);
         }
       }
     } catch (_) {
       // api() already flips setOnline(false) & shows offlineBanner!
     }
-  }, 2600);
+  }, 1500);
 
   // --- DATA LOADING ---
   async function loadHealth() {
@@ -815,6 +855,23 @@
     if (cats.has("local")) chips.push({ id: "cat:local", label: "Yerel", title: "Bilgisayardan eklenenler" });
     if (cats.has("web")) chips.push({ id: "cat:web", label: "Web", title: "Web bağlantısından eklenenler" });
 
+    // Collections (dragged folders + Pinterest board names)
+    const cols = new Set();
+    for (const a of state.assets) {
+      if (a.collection) cols.add(a.collection);
+    }
+    for (const col of Array.from(cols).sort((a, b) => a.localeCompare(b, "tr"))) {
+      chips.push({ id: `col:${col}`, label: col, title: `Klasör / Pano: ${col}` });
+    }
+
+    // Projects as library categories (browse & drag assets used in any project)
+    for (const p of state.projects || []) {
+      const cnt = (p.asset_ids || []).length;
+      if (cnt > 0) {
+        chips.push({ id: `proj:${p.id}`, label: p.name, cls: "proj-chip", title: `Proje: ${p.name} (${cnt} görsel)` });
+      }
+    }
+
     if (!chips.some((c) => c.id === state.assetFilterMode)) {
       state.assetFilterMode = "all";
     }
@@ -822,7 +879,7 @@
     for (const c of chips) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = "seg-chip" + (state.assetFilterMode === c.id ? " active" : "");
+      btn.className = "seg-chip" + (c.cls ? ` ${c.cls}` : "") + (state.assetFilterMode === c.id ? " active" : "");
       btn.dataset.filter = c.id;
       btn.textContent = c.label;
       if (c.title) btn.title = c.title;
@@ -834,9 +891,18 @@
       el.assetFilterRow.appendChild(btn);
     }
   }
+  if (el.assetFilterRow) {
+    el.assetFilterRow.addEventListener("wheel", (e) => {
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && el.assetFilterRow.scrollWidth > el.assetFilterRow.clientWidth) {
+        e.preventDefault();
+        el.assetFilterRow.scrollLeft += e.deltaY;
+      }
+    }, { passive: false });
+  }
 
   async function loadAssets() {
     const res = await api("/api/assets");
+    if (res.assets_rev != null) state.assetsRev = res.assets_rev;
     // Always sort newest-added first so latest uploads/imports appear at the very top (#5)
     state.assets = (res.assets || []).slice().sort((a, b) =>
       String(b.created_at || "").localeCompare(String(a.created_at || ""))
@@ -851,6 +917,7 @@
 
   async function loadProjects(selectId = null) {
     const res = await api("/api/projects");
+    if (res.projects_rev != null) state.projectsRev = res.projects_rev;
     state.projects = res.projects || [];
     const exists = (id) => id && state.projects.some((p) => p.id === id);
     // Reopen the project the user had open last (stored on the server, survives restarts).
@@ -859,6 +926,7 @@
     if (target) {
       state.activeProjectId = target;
       renderProjectList();
+      renderAssetFilterChips();
       await loadBoard(target);
     }
   }
@@ -1117,6 +1185,15 @@
       </defs>
     `;
 
+    const sidePt = (box, side) => {
+      if (side === "top") return [box.x + box.w / 2, box.y];
+      if (side === "bottom") return [box.x + box.w / 2, box.y + box.h];
+      if (side === "left") return [box.x, box.y + box.h / 2];
+      if (side === "right") return [box.x + box.w, box.y + box.h / 2];
+      return [box.x + box.w / 2, box.y + box.h / 2];
+    };
+    const sideDir = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] };
+
     for (const arr of state.board.arrows) {
       const a = frameMap[arr.from], b = frameMap[arr.to];
       if (!a || !b) continue;
@@ -1124,22 +1201,31 @@
       const bx = b.x + b.w / 2, by = b.y + b.h / 2;
       const dx = bx - ax, dy = by - ay;
 
-      let x1, y1, x2, y2;
-      if (Math.abs(dx) >= Math.abs(dy)) {
-        if (dx >= 0) { x1 = a.x + a.w; y1 = ay; x2 = b.x; y2 = by; }
-        else { x1 = a.x; y1 = ay; x2 = b.x + b.w; y2 = by; }
-      } else {
-        if (dy >= 0) { x1 = ax; y1 = a.y + a.h; x2 = bx; y2 = b.y; }
-        else { x1 = ax; y1 = a.y; x2 = bx; y2 = b.y + b.h; }
-      }
-
+      let fside = arr.from_side && arr.from_side !== "auto" ? arr.from_side : (Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "right" : "left") : (dy >= 0 ? "bottom" : "top"));
+      let tside = arr.to_side && arr.to_side !== "auto" ? arr.to_side : (Math.abs(dx) >= Math.abs(dy) ? (dx >= 0 ? "left" : "right") : (dy >= 0 ? "top" : "bottom"));
+      const [x1, y1] = sidePt(a, fside);
+      const [x2, y2] = sidePt(b, tside);
+      const style = (arr.style || "curve").toLowerCase();
       const mx = (x1 + x2) / 2, my = (y1 + y2) / 2;
-      const cx1 = Math.abs(dx) >= Math.abs(dy) ? mx : x1;
-      const cy1 = Math.abs(dx) >= Math.abs(dy) ? y1 : my;
-      const cx2 = Math.abs(dx) >= Math.abs(dy) ? mx : x2;
-      const cy2 = Math.abs(dx) >= Math.abs(dy) ? y2 : my;
 
-      const d = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+      let d, lx = mx, ly = my;
+      if (style === "straight") {
+        d = `M ${x1} ${y1} L ${x2} ${y2}`;
+      } else if (style === "elbow") {
+        const horiz = fside === "left" || fside === "right";
+        d = horiz
+          ? `M ${x1} ${y1} L ${mx} ${y1} L ${mx} ${y2} L ${x2} ${y2}`
+          : `M ${x1} ${y1} L ${x1} ${my} L ${x2} ${my} L ${x2} ${y2}`;
+      } else {
+        const [d1x, d1y] = sideDir[fside] || [1, 0];
+        const [d2x, d2y] = sideDir[tside] || [-1, 0];
+        const dist = Math.max(60, Math.min(260, Math.hypot(x2 - x1, y2 - y1) * 0.4));
+        const cx1 = x1 + d1x * dist, cy1 = y1 + d1y * dist;
+        const cx2 = x2 + d2x * dist, cy2 = y2 + d2y * dist;
+        d = `M ${x1} ${y1} C ${cx1} ${cy1}, ${cx2} ${cy2}, ${x2} ${y2}`;
+        lx = 0.125 * x1 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x2;
+        ly = 0.125 * y1 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y2;
+      }
       inner += `
         <path d="${d}" fill="none" stroke="rgba(96,165,250,0.62)" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#arrowhead)" />
         <path class="arrow-hit" data-arrow-id="${arr.id}" d="${d}" fill="none" stroke="transparent" stroke-width="24" />
@@ -1147,7 +1233,7 @@
       if (arr.label) {
         const w = Math.max(66, arr.label.length * 8.2 + 22);
         inner += `
-          <g class="arrow-label-group" data-arrow-id="${arr.id}" transform="translate(${mx}, ${my})">
+          <g class="arrow-label-group" data-arrow-id="${arr.id}" transform="translate(${lx}, ${ly})">
             <rect x="${-w / 2}" y="-13" width="${w}" height="26" rx="13" fill="#161820" stroke="rgba(96,165,250,0.75)" stroke-width="1.3" />
             <text x="0" y="4.5" text-anchor="middle" fill="#e5e7eb" font-size="12.5" font-weight="600" font-family="Inter, Segoe UI, sans-serif">${escapeHtml(arr.label)}</text>
           </g>
@@ -1212,8 +1298,12 @@
         // A not-yet-loaded original starts as the (small, fast) thumbnail and upgrades in place.
         img.src = want === asset.url && asset.thumb_url && !decodedOriginals.has(asset.url) ? asset.thumb_url : want;
       }
-      // FIX #6: Keep clean gold border for primary refs, no corner star badge!
+      const fb = (it.feedback || "").toLowerCase();
+      const fbBadge = fb === "approve" ? `<div class="item-feedback-badge approve" title="Beğenildi">✓</div>`
+        : fb === "reject" ? `<div class="item-feedback-badge reject" title="Çıkar">✕</div>`
+        : fb === "star" ? `<div class="item-feedback-badge star" title="Alternatif / Yıldız">★</div>` : "";
       div.innerHTML = `
+        ${fbBadge}
         ${it.note ? `<div class="item-caption">${escapeHtml(it.note)}</div>` : ""}
         <div class="resize-handle rh-nw" data-item-resize="nw" data-item-id="${it.id}"></div>
         <div class="resize-handle rh-ne" data-item-resize="ne" data-item-id="${it.id}"></div>
@@ -1230,14 +1320,20 @@
     el.notesLayer.innerHTML = "";
     for (const n of state.board.notes) {
       const div = document.createElement("div");
-      div.className = "canvas-note";
+      const isHeading = n.kind === "heading";
+      div.className = "canvas-note" + (isHeading ? " canvas-heading" : "");
       if (state.selectedNoteId === n.id || state.selectedNoteIds.has(n.id)) div.classList.add("selected");
       div.dataset.noteId = n.id;
       div.style.left = `${n.x}px`;
       div.style.top = `${n.y}px`;
       div.style.width = `${n.w}px`;
       div.style.height = `${n.h}px`;
-      div.style.background = n.color || "#fef08a";
+      if (isHeading) {
+        div.style.background = "transparent";
+        div.style.color = n.color || "#e2e8f0";
+      } else {
+        div.style.background = n.color || "#fef08a";
+      }
       div.innerHTML = `
         <div class="note-content">${escapeHtml(n.text || "Çift tıkla…")}</div>
         <div class="resize-handle rh-nw" data-note-resize="nw" data-note-id="${n.id}"></div>
@@ -1252,14 +1348,24 @@
   function renderAssetGrid() {
     const usedIds = new Set(state.board.items.map((it) => it.asset_id));
     const q = state.assetSearch.trim().toLowerCase();
+    let projAssetSet = null;
+    if (state.assetFilterMode.startsWith("proj:")) {
+      const pid = state.assetFilterMode.slice(5);
+      const p = (state.projects || []).find((x) => x.id === pid);
+      projAssetSet = new Set((p && p.asset_ids) || []);
+    }
 
     const filtered = state.assets.filter((a) => {
       if (state.assetFilterMode === "unused" && usedIds.has(a.id)) return false;
       if (state.assetFilterMode.startsWith("cat:")) {
         if (getAssetCategory(a) !== state.assetFilterMode.slice(4)) return false;
+      } else if (state.assetFilterMode.startsWith("col:")) {
+        if ((a.collection || "") !== state.assetFilterMode.slice(4)) return false;
+      } else if (projAssetSet) {
+        if (!projAssetSet.has(a.id)) return false;
       }
       if (q) {
-        const hay = `${a.title || ""} ${a.description || ""} ${a.board_source || ""} ${(a.tags || []).join(" ")}`.toLowerCase();
+        const hay = `${a.title || ""} ${a.description || ""} ${a.board_source || ""} ${a.collection || ""} ${(a.tags || []).join(" ")}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -1574,18 +1680,35 @@
       menu.appendChild(opRow);
 
       addSep();
+      const fbRow = document.createElement("div");
+      fbRow.className = "ctx-row";
+      fbRow.innerHTML = `
+        <span class="ctx-lbl">Geri Bildirim</span>
+        <div class="ctx-fb-row">
+          <button class="ctx-fb-btn ${it.feedback === "approve" ? "active" : ""}" data-fb="approve" type="button" title="Beğendim">✓</button>
+          <button class="ctx-fb-btn ${it.feedback === "reject" ? "active" : ""}" data-fb="reject" type="button" title="Çıkar">✕</button>
+          <button class="ctx-fb-btn ${it.feedback === "star" ? "active" : ""}" data-fb="star" type="button" title="Alternatif">★</button>
+        </div>
+      `;
+      fbRow.onclick = (ev) => ev.stopPropagation();
+      fbRow.querySelectorAll(".ctx-fb-btn").forEach((b) => {
+        b.onclick = () => {
+          const val = b.dataset.fb;
+          it.feedback = it.feedback === val ? "" : val;
+          if (!it.feedback) delete it.feedback;
+          hideContextMenu();
+          renderItems();
+          scheduleSave("Geri bildirim güncellendi");
+        };
+      });
+      menu.appendChild(fbRow);
+
+      addSep();
       addBtn(ICO.gray, "Gri Ton", () => { it.grayscale = !it.grayscale; renderItems(); scheduleSave("Görsel filtresi"); }, { active: it.grayscale });
       addBtn(ICO.flip, "Yatay Çevir", () => { it.flip_x = !it.flip_x; renderItems(); scheduleSave("Görsel çevrildi"); }, { active: it.flip_x });
       addBtn(ICO.zoom, "Tam Ekran İncele", () => openLightboxForCanvasItem(it.id));
       if (asset.source_url) {
-        const a = document.createElement("a");
-        a.className = "ctx-btn";
-        a.href = asset.source_url;
-        a.target = "_blank";
-        a.rel = "noopener";
-        a.innerHTML = `${ICO.ext}<span>Kaynak Bağlantı</span>`;
-        a.onclick = () => hideContextMenu();
-        menu.appendChild(a);
+        addBtn(ICO.ext, "Kaynak Bağlantı", () => openExternalUrl(asset.source_url));
       }
       addSep();
       addBtn(ICO.trash, "Panodan Kaldır", () => confirmDeleteSelected(), { danger: true });
@@ -1640,6 +1763,27 @@
       addBtn(ICO.trash, "Çerçeveyi Sil", () => confirmDeleteSelected(), { danger: true });
       placeContextMenu(x, y);
       return;
+    }
+
+    const arrEl = target.closest && (target.closest(".arrow-hit") || target.closest(".arrow-label-group"));
+    if (arrEl) {
+      const aid = arrEl.dataset.arrowId;
+      const arr = state.board.arrows.find((a) => a.id === aid);
+      if (arr) {
+        addHead("Bağlantı Oku");
+        const curStyle = arr.style || "curve";
+        addBtn(ICO.edit, "Eğri (Varsayılan)", () => { arr.style = "curve"; renderArrows(); scheduleSave("Ok stili: eğri"); }, { active: curStyle === "curve" });
+        addBtn(ICO.edit, "Kırıklı (Dirsek)", () => { arr.style = "elbow"; renderArrows(); scheduleSave("Ok stili: kırıklı"); }, { active: curStyle === "elbow" });
+        addBtn(ICO.edit, "Düz Çizgi", () => { arr.style = "straight"; renderArrows(); scheduleSave("Ok stili: düz"); }, { active: curStyle === "straight" });
+        addSep();
+        addBtn(ICO.trash, "Oku Sil", () => {
+          state.board.arrows = state.board.arrows.filter((a) => a.id !== aid);
+          renderArrows();
+          scheduleSave("Ok silindi");
+        }, { danger: true });
+        placeContextMenu(x, y);
+        return;
+      }
     }
 
     // D) Empty Canvas Right-Click
@@ -2772,7 +2916,30 @@
     node.addEventListener("mouseleave", hideLater);
     node.addEventListener("scroll", () => { show(); if (!node.matches(":hover")) hideLater(); }, { passive: true });
   }
-  [el.assetGrid, el.projectList, el.frameJumpList, el.historyList, el.backupsList].forEach(attachHoverScrollbar);
+  [el.projectList, el.frameJumpList, el.historyList, el.backupsList].forEach(attachHoverScrollbar);
+  // Show BOTH vertical asset-grid scrollbar and horizontal category-row scrollbar whenever cursor is anywhere inside Kütüphane panel
+  const leftSidebarEl = $("leftSidebar");
+  if (leftSidebarEl) {
+    let libSbTimer = null;
+    const showLibSb = () => {
+      clearTimeout(libSbTimer);
+      el.assetGrid.classList.add("sb-active");
+      if (el.assetFilterRow) el.assetFilterRow.classList.add("sb-active");
+    };
+    const hideLibSb = () => {
+      clearTimeout(libSbTimer);
+      libSbTimer = setTimeout(() => {
+        el.assetGrid.classList.remove("sb-active");
+        if (el.assetFilterRow) el.assetFilterRow.classList.remove("sb-active");
+      }, 650);
+    };
+    leftSidebarEl.addEventListener("mouseenter", showLibSb);
+    leftSidebarEl.addEventListener("mouseleave", hideLibSb);
+    el.assetGrid.addEventListener("scroll", () => { showLibSb(); if (!leftSidebarEl.matches(":hover")) hideLibSb(); }, { passive: true });
+    if (el.assetFilterRow) {
+      el.assetFilterRow.addEventListener("scroll", () => { showLibSb(); if (!leftSidebarEl.matches(":hover")) hideLibSb(); }, { passive: true });
+    }
+  }
 
   // Only library cards may start a native HTML drag. Anything else (selected text, images,
   // SVG) would otherwise hijack a canvas drag and show the 🚫 cursor.
@@ -2891,9 +3058,9 @@
       return;
     }
 
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      await uploadLocalFiles(e.dataTransfer.files, wPos);
-      return;
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0 || (e.dataTransfer.items && e.dataTransfer.items.length > 0)) {
+      const handled = await handleExternalDrop(e.dataTransfer, wPos);
+      if (handled) return;
     }
 
     let droppedUrl = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain") || "").trim().split("\n")[0];
@@ -2934,9 +3101,9 @@
     e.preventDefault();
     libDepth = 0;
     libPanel.classList.remove("lib-drop");
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      await uploadLocalFiles(e.dataTransfer.files, null);
-      return;
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0 || (e.dataTransfer.items && e.dataTransfer.items.length > 0)) {
+      const handled = await handleExternalDrop(e.dataTransfer, null);
+      if (handled) return;
     }
     let url = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain") || "").trim().split("\n")[0];
     if (!/^https?:\/\//i.test(url)) {
@@ -3075,15 +3242,116 @@
     }
   });
 
+  async function readEntryFiles(entry, topFolder = "", relPrefix = "") {
+    if (!entry) return [];
+    if (entry.isFile) {
+      const file = await new Promise((resolve) => entry.file(resolve, () => resolve(null)));
+      if (!file) return [];
+      const relPath = relPrefix ? `${relPrefix}/${file.name}` : file.name;
+      return [{ file, collection: topFolder, relPath }];
+    }
+    if (entry.isDirectory) {
+      const rootFolder = topFolder || entry.name;
+      const nextPrefix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
+      const reader = entry.createReader();
+      const all = [];
+      while (true) {
+        const batch = await new Promise((resolve) => reader.readEntries(resolve, () => resolve([])));
+        if (!batch || !batch.length) break;
+        for (const ch of batch) {
+          const sub = await readEntryFiles(ch, rootFolder, nextPrefix);
+          for (const item of sub) all.push(item);
+        }
+      }
+      return all;
+    }
+    return [];
+  }
+
+  async function importProjectFromFormData(fd) {
+    const prev = await fetch("/api/projects/import?preview=true", { method: "POST", body: fd });
+    const pJson = await prev.json().catch(() => ({}));
+    if (!prev.ok) throw new Error(pJson.detail || "Proje paketi okunamadı");
+    const ok = await showConfirm({
+      title: "Proje Paketini Aç",
+      message: `"${pJson.project_name}" projesi (${pJson.item_count} görsel, ${pJson.frame_count} çerçeve) eklensin mi?`,
+      okText: "Projeyi Ekle",
+    });
+    if (!ok) return false;
+    toast(`"${pJson.project_name}" içe aktarılıyor…`, "info", 4000);
+    const res = await fetch("/api/projects/import", { method: "POST", body: fd });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || "Proje içe aktarılamadı");
+    await loadAssets();
+    await loadProjects(data.project.id);
+    requestAnimationFrame(() => fitAll());
+    toast(`Proje eklendi: ${data.project.name} (+${data.added_assets} yeni görsel)`, "success", 3800);
+    return true;
+  }
+
+  async function handleExternalDrop(dataTransfer, wPos = null) {
+    const items = dataTransfer.items ? Array.from(dataTransfer.items) : [];
+    const entries = items.map((it) => (it.webkitGetAsEntry ? it.webkitGetAsEntry() : null)).filter(Boolean);
+    let collected = [];
+    if (entries.length) {
+      for (const ent of entries) {
+        const list = await readEntryFiles(ent, "", "");
+        for (const x of list) collected.push(x);
+      }
+    } else if (dataTransfer.files && dataTransfer.files.length) {
+      collected = Array.from(dataTransfer.files).map((f) => ({
+        file: f,
+        collection: f.webkitRelativePath ? f.webkitRelativePath.split("/")[0] : "",
+        relPath: f.webkitRelativePath || f.name,
+      }));
+    }
+    if (!collected.length) return false;
+
+    const zipEntry = collected.find((x) => /\.(zip|refboard)$/i.test(x.file.name));
+    if (zipEntry && collected.length === 1) {
+      try {
+        const fd = new FormData();
+        fd.append("file", zipEntry.file);
+        await importProjectFromFormData(fd);
+      } catch (err) { toast(err.message, "error", 4500); }
+      return true;
+    }
+
+    const hasManifest = collected.some((x) => /(^|\/)refboard\.json$/i.test(x.relPath));
+    if (hasManifest) {
+      try {
+        const fd = new FormData();
+        const paths = [];
+        for (const x of collected) {
+          fd.append("files", x.file, x.file.name);
+          paths.push(x.relPath);
+        }
+        fd.append("paths", JSON.stringify(paths));
+        await importProjectFromFormData(fd);
+      } catch (err) { toast(err.message, "error", 4500); }
+      return true;
+    }
+
+    await uploadLocalFiles(collected, wPos);
+    return true;
+  }
+
   async function uploadLocalFiles(fileList, wPos = null) {
     const fd = new FormData();
+    const cols = [];
     let count = 0;
-    for (const f of fileList) {
-      if (f.type.startsWith("image/") || /\.(png|jpe?g|webp|gif)$/i.test(f.name)) {
-        fd.append("files", f); count++;
+    for (const entry of fileList) {
+      const f = entry && entry.file ? entry.file : entry;
+      if (!f || !f.name) continue;
+      const col = (entry && entry.collection) || (f.webkitRelativePath ? f.webkitRelativePath.split("/")[0] : "");
+      if ((f.type && f.type.startsWith("image/")) || /\.(png|jpe?g|webp|gif)$/i.test(f.name)) {
+        fd.append("files", f, f.name);
+        cols.push(col || "");
+        count++;
       }
     }
     if (!count) { toast("Yalnızca görsel dosyaları yüklenebilir.", "error"); return; }
+    if (cols.some(Boolean)) fd.append("collections_json", JSON.stringify(cols));
     toast(`${count} görsel yükleniyor…`, "info", 1600);
     try {
       const res = await api("/api/assets/upload", { method: "POST", body: fd });
@@ -3245,8 +3513,14 @@
     el.lbImage.src = asset.url;
     el.lbMeta.textContent = `${asset.width}×${asset.height}px`;
 
-    if (asset.source_url) { el.lbSourceLink.href = asset.source_url; el.lbSourceLink.classList.remove("hidden"); }
-    else el.lbSourceLink.classList.add("hidden");
+    if (asset.source_url) {
+      el.lbSourceLink.href = asset.source_url;
+      el.lbSourceLink.onclick = (ev) => { ev.preventDefault(); openExternalUrl(asset.source_url); };
+      el.lbSourceLink.classList.remove("hidden");
+    } else {
+      el.lbSourceLink.onclick = null;
+      el.lbSourceLink.classList.add("hidden");
+    }
 
     el.lbPrimaryBtn.classList.toggle("pill-blue", !!(item && item.is_primary));
     el.lbPrimaryBtn.style.display = item ? "" : "none";
@@ -3392,7 +3666,7 @@
     projectModalMode = mode;
     const isEdit = mode !== "create";
     el.projectModal.classList.toggle("edit-mode", isEdit);
-    el.btnSaveProjectModal.classList.toggle("hidden", isEdit);
+    el.btnSaveProjectModal.classList.remove("hidden");
     el.projectTemplateField.classList.toggle("hidden", isEdit);
     setProjectSaveStatus("");
     if (!isEdit) {
@@ -3409,7 +3683,11 @@
       el.projectModalTitle.textContent = "Proje Ayarları";
       el.projectModalMeta.textContent = projectMetaText(p);
       el.projectNameInput.value = p.name; el.projectDescInput.value = p.description || "";
-      el.btnDeleteProject.classList.toggle("hidden", state.projects.length <= 1);
+      const onlyOne = state.projects.length <= 1;
+      el.btnDeleteProject.classList.remove("hidden");
+      el.btnDeleteProject.disabled = onlyOne;
+      el.btnDeleteProject.title = onlyOne ? "En az bir proje kalmalıdır" : "Bu projeyi ve panosunu sil";
+      el.btnSaveProjectModal.textContent = "Kaydet";
       setProjectSaveStatus("Değişiklikler otomatik kaydedilir");
     }
     el.projectModal.classList.remove("hidden");
@@ -3460,7 +3738,11 @@
   });
 
   el.btnSaveProjectModal.onclick = async () => {
-    if (projectModalMode !== "create") return;
+    if (projectModalMode === "edit") {
+      await flushProjectSave();
+      el.projectModal.classList.add("hidden");
+      return;
+    }
     const name = el.projectNameInput.value.trim();
     const description = el.projectDescInput.value.trim();
     if (!name) { toast("Proje adı boş olamaz.", "error"); el.projectNameInput.focus(); return; }
@@ -3478,11 +3760,12 @@
 
   el.btnDeleteProject.onclick = async () => {
     const p = state.projects.find((x) => x.id === editingProjectId);
-    if (!p) return;
+    if (!p || state.projects.length <= 1) return;
+    const itemCnt = p.item_count || 0;
     const ok = await showConfirm({
       title: "Projeyi Sil",
-      message: `"${p.name}" projesi ve panosu silinsin mi? (Kütüphanedeki görseller silinmez.)`,
-      okText: "Sil",
+      message: `"${p.name}" projesi ve panodaki ${itemCnt} görsel yerleşimi silinsin mi? Kütüphanedeki görseller silinmez, yalnızca bu proje kaldırılır.`,
+      okText: "Projeyi Sil",
     });
     if (!ok) return;
     try {
@@ -3529,38 +3812,45 @@
     $("btnAboutMove").classList.toggle("hidden", !(u.installed && window.chrome && window.chrome.webview));
     $("aboutHome").textContent = u.home || "";
     $("aboutServer").textContent = location.origin;
-    const dot = $("aboutUpdateDot"), text = $("aboutUpdateText"), btn = $("btnAboutUpdate");
-    let msg = "", cls = "", label = "Güncellemeleri denetle", act = "check";
+    const btn = $("btnAboutUpdate");
+    btn.classList.remove("pill-blue", "pill-outline", "is-uptodate");
+    let label = "Güncel", act = "none", disabled = true, cls = "pill-outline";
     if (!u.installed) {
-      msg = "Otomatik güncelleme yalnızca kurulu RefBoard'da çalışır.";
       btn.classList.add("hidden");
-    } else {
-      btn.classList.remove("hidden");
-      if (u.state === "ready") {
-        msg = `Yeni sürüm hazır: ${u.pending_version}`; cls = "live"; label = "Yeniden başlat ve kur"; act = "apply";
-      } else if (u.state === "downloading") {
-        msg = `Yeni sürüm indiriliyor… %${Math.round((u.progress || 0) * 100)}`; cls = "live";
-      } else if (u.state === "checking") {
-        msg = "Denetleniyor…";
-      } else if (u.state === "error") {
-        msg = `Denetlenemedi: ${u.error || "bağlantı yok"}`; cls = "warn";
-      } else if (u.state !== "uptodate" && !u.checked_at) {
-        msg = "Henüz denetlenmedi";
-      }   // up to date: no status line, the button is enough
+      return;
     }
-    dot.className = `agent-dot ${cls}`;
-    text.textContent = msg;
-    text.parentElement.classList.toggle("hidden", !msg);
+    btn.classList.remove("hidden");
+    if (u.state === "ready") {
+      label = "Güncelle"; act = "apply"; disabled = false; cls = "pill-blue";
+      btn.title = `Yeni sürüm (${u.pending_version}) indirildi. Kurup yeniden başlatmak için tıkla.`;
+    } else if (u.state === "downloading") {
+      label = `İndiriliyor %${Math.round((u.progress || 0) * 100)}`; act = "none"; disabled = true;
+      btn.title = "";
+    } else if (u.state === "checking") {
+      label = "Denetleniyor…"; act = "none"; disabled = true;
+      btn.title = "";
+    } else if (u.state === "error") {
+      label = "Tekrar dene"; act = "check"; disabled = false;
+      btn.title = u.error || "Denetlenemedi";
+    } else {
+      label = "Güncel"; act = "none"; disabled = true; cls = "is-uptodate";
+      btn.title = "Her açılışta ve 6 saatte bir otomatik denetlenir";
+    }
+    btn.classList.add(cls);
     btn.textContent = label;
     btn.dataset.act = act;
-    btn.disabled = u.state === "checking" || u.state === "downloading";
+    btn.disabled = disabled;
   }
   let aboutPoll = null;
   function openAboutModal() {
     closeTopPopovers();
     $("aboutModal").classList.remove("hidden");
     if (lastUpdate) renderAbout(lastUpdate);
-    refreshUpdate();
+    refreshUpdate().then(() => {
+      if (lastUpdate && lastUpdate.installed && !lastUpdate.checked_at && lastUpdate.state === "idle") {
+        api("/api/update/check", { method: "POST" }).then(renderAbout).catch(() => {});
+      }
+    });
     clearInterval(aboutPoll);
     aboutPoll = setInterval(() => {
       if ($("aboutModal").classList.contains("hidden")) { clearInterval(aboutPoll); return; }
@@ -3573,6 +3863,7 @@
   $("btnAboutUpdate").onclick = async () => {
     const btn = $("btnAboutUpdate");
     if (btn.dataset.act === "apply") { $("updatePill").click(); return; }
+    if (btn.dataset.act !== "check") return;
     btn.disabled = true;
     try { renderAbout(await api("/api/update/check", { method: "POST" })); } catch (err) { toast(err.message, "error"); }
   };
@@ -3664,7 +3955,7 @@
 
     // 2. Paste text for agents without the skill (no project: the agent asks or lists them).
     $("agentPromptText").textContent =
-      `We'll use RefBoard. First read this guide and follow it: "${st.guide_path}".`;
+      `We'll use RefBoard. If you already have the refboard-studio skill, use it; otherwise read and follow: "${st.guide_path}".`;
 
     // 3. Skill: installed and kept up to date automatically for every agent on this computer.
     const line = $("agentSkillLine");
@@ -3733,12 +4024,63 @@
   };
 
   el.btnNewProject.onclick = () => openProjectModal("create");
+  window.__refboardOnProjectPicked = async (chosenPath) => {
+    if (!chosenPath) return;
+    try {
+      const pJson = await api("/api/projects/import-local", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: chosenPath, preview: true }),
+      });
+      const ok = await showConfirm({
+        title: "Proje Paketini Aç",
+        message: `"${pJson.project_name}" projesi (${pJson.item_count} görsel, ${pJson.frame_count} çerçeve) eklensin mi?`,
+        okText: "Projeyi Ekle",
+      });
+      if (!ok) return;
+      toast(`"${pJson.project_name}" içe aktarılıyor…`, "info", 4000);
+      const data = await api("/api/projects/import-local", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: chosenPath, preview: false }),
+      });
+      await loadAssets();
+      await loadProjects(data.project.id);
+      requestAnimationFrame(() => fitAll());
+      toast(`Proje eklendi: ${data.project.name} (+${data.added_assets} yeni görsel)`, "success", 3800);
+    } catch (err) {
+      toast(err.message || "Seçilen dosya/klasör geçerli bir RefBoard projesi değil.", "error", 4500);
+    }
+  };
+  if (el.btnImportProjectMenu) {
+    el.btnImportProjectMenu.onclick = (e) => {
+      e.stopPropagation();
+      closeTopPopovers();
+      if (window.chrome && window.chrome.webview && typeof window.chrome.webview.postMessage === "function") {
+        window.chrome.webview.postMessage("pick_project");
+        return;
+      }
+      el.projectZipInput.click();
+    };
+  }
+  if (el.projectZipInput) {
+    el.projectZipInput.onchange = async () => {
+      const f = el.projectZipInput.files && el.projectZipInput.files[0];
+      el.projectZipInput.value = "";
+      if (!f) return;
+      try {
+        const fd = new FormData();
+        fd.append("file", f);
+        await importProjectFromFormData(fd);
+      } catch (err) { toast(err.message, "error", 4500); }
+    };
+  }
   el.btnOpenImport.onclick = () => openImportModal();
   el.btnOpenHistoryModal.onclick = () => openHistoryModal();
   el.btnExportFullPng.onclick = () => { el.exportFolderModal.classList.add("hidden"); exportPng(null); };
   el.btnToggleTheme.onclick = () => {
     const cur = document.documentElement.getAttribute("data-theme") || "dark";
-    applyTheme(cur === "dark" ? "light" : "dark");
+    applyTheme(cur === "dark" ? "light" : "dark", true);
   };
 
   el.btnCollapseLeft.onclick = () => setDrawerCollapsed(true);
@@ -3752,6 +4094,16 @@
       el.fileUploadInput.value = "";
     }
   };
+  if (el.folderUploadInput) {
+    el.folderUploadInput.onchange = async () => {
+      if (el.folderUploadInput.files.length) {
+        const place = el.importPlaceOnBoard && el.importPlaceOnBoard.checked;
+        el.importModal.classList.add("hidden");
+        await uploadLocalFiles(el.folderUploadInput.files, place ? viewportCenterWorld() : null);
+        el.folderUploadInput.value = "";
+      }
+    };
+  }
   el.btnAddFrame.onclick = () => { const c = viewportCenterWorld(); addFrameAt(c.x, c.y); };
   el.btnAddNote.onclick = () => { const c = viewportCenterWorld(); addNoteAt(c.x, c.y); };
   el.btnPackSel.onclick = () => packSelectedItems();

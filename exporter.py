@@ -6,9 +6,11 @@ Moodboard PNG & Sorted Folder Exporter for RefBoard.
 from __future__ import annotations
 
 import io
+import json
 import math
 import re
 import shutil
+import zipfile
 from pathlib import Path
 from typing import Optional
 
@@ -102,6 +104,108 @@ def _slugify(name: str) -> str:
     s = name.translate(tr_map)
     s = re.sub(r"[^a-zA-Z0-9_-]+", "_", s).strip("_")
     return s[:64] or "frame"
+
+
+def _aspect_label(w: int, h: int) -> str:
+    if not w or not h:
+        return ""
+    r = w / float(h)
+    known = (
+        (16 / 9, "16:9"), (9 / 16, "9:16"), (4 / 3, "4:3"), (3 / 4, "3:4"),
+        (3 / 2, "3:2"), (2 / 3, "2:3"), (4 / 5, "4:5"), (5 / 4, "5:4"),
+        (1.0, "1:1"), (21 / 9, "21:9"),
+    )
+    for kr, lbl in known:
+        if abs(r - kr) / kr < 0.06:
+            return lbl
+    g = math.gcd(int(w), int(h))
+    aw, ah = int(w) // g, int(h) // g
+    if aw <= 20 and ah <= 20:
+        return f"{aw}:{ah}"
+    return f"{r:.1f}:1" if r >= 1 else f"1:{1 / r:.1f}"
+
+
+def extract_dominant_colors(im: Image.Image, count: int = 3) -> list[dict]:
+    """Returns up to `count` dominant colors as [{'hex', 'rgb', 'pct'}]."""
+    try:
+        small = im.convert("RGB")
+        small.thumbnail((48, 48), Image.Resampling.BILINEAR)
+        q = small.quantize(colors=max(1, count), method=Image.Quantize.MEDIANCUT)
+        pal = q.getpalette() or []
+        counts = q.getcolors() or []
+        total = sum(c for c, _ in counts) or 1
+        counts.sort(reverse=True)
+        out = []
+        for c, idx in counts[:count]:
+            r, g, b = pal[idx * 3:idx * 3 + 3] if len(pal) >= (idx + 1) * 3 else (128, 128, 128)
+            out.append({
+                "hex": f"#{r:02x}{g:02x}{b:02x}",
+                "rgb": [int(r), int(g), int(b)],
+                "pct": round(c / total, 3),
+            })
+        return out
+    except Exception:
+        return []
+
+
+def extract_palette_from_assets(assets: list[dict], assets_dir: Path, count: int = 6) -> list[dict]:
+    """Combines asset thumbnails into a small mosaic and extracts `count` dominant colors."""
+    thumbs = []
+    for a in assets[:36]:
+        im = _open_scaled(a, assets_dir, 64, 64)
+        if im is not None:
+            try:
+                im = im.convert("RGB")
+                im.thumbnail((48, 48), Image.Resampling.BILINEAR)
+                thumbs.append(im)
+            except Exception:
+                pass
+    if not thumbs:
+        return []
+    cols = max(1, int(math.ceil(math.sqrt(len(thumbs)))))
+    rows = max(1, -(-len(thumbs) // cols))
+    mosaic = Image.new("RGB", (cols * 48, rows * 48), (18, 20, 26))
+    for i, tim in enumerate(thumbs):
+        mosaic.paste(tim, ((i % cols) * 48, (i // cols) * 48))
+    return extract_dominant_colors(mosaic, count=count)
+
+
+def render_palette_strip_png(colors: list[dict], title: str = "Renk Paleti", width: int = 720, height: int = 128) -> bytes:
+    """Renders a crisp dark palette swatch strip PNG with hex labels."""
+    im = Image.new("RGB", (width, height), (18, 20, 28))
+    draw = ImageDraw.Draw(im)
+    t_font = _load_font(14, bold=True)
+    h_font = _load_font(12, bold=True)
+    draw.text((16, 12), title, fill=(226, 232, 240), font=t_font)
+    n = max(1, len(colors))
+    pad, gap, top = 16, 10, 40
+    sw_w = max(24, (width - pad * 2 - gap * (n - 1)) // n)
+    sw_h = height - top - 32
+    for i, c in enumerate(colors):
+        x0 = pad + i * (sw_w + gap)
+        rgb = tuple(c.get("rgb") or [120, 120, 120])
+        draw.rounded_rectangle([x0, top, x0 + sw_w, top + sw_h], radius=8, fill=rgb, outline=(255, 255, 255))
+        draw.text((x0 + 2, top + sw_h + 6), c.get("hex", ""), fill=(203, 213, 225), font=h_font)
+    out = io.BytesIO()
+    im.save(out, format="PNG")
+    return out.getvalue()
+
+
+def compute_dhash(img_path: Path) -> Optional[int]:
+    """64-bit 9x8 grayscale difference hash for near-duplicate detection."""
+    try:
+        with Image.open(img_path) as im:
+            g = im.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+            px = list(g.getdata())
+        h = 0
+        for row in range(8):
+            base = row * 9
+            for col in range(8):
+                if px[base + col] > px[base + col + 1]:
+                    h |= 1 << (row * 8 + col)
+        return h
+    except Exception:
+        return None
 
 
 def render_board_png(
@@ -234,9 +338,22 @@ def render_board_png(
         if f.get("subtitle"):
             draw.text((x0 + int(16 * eff_scale), y0 + int(14 * eff_scale)), f.get("subtitle", ""), fill=(165, 174, 190, 210), font=sub_font)
 
-    # 1b. Arrows between frames (same edge-to-edge routing as the UI, straight segments)
+    # 1b. Arrows between frames (straight, curve, or elbow with optional side anchors)
     fmap = {f["id"]: f for f in (render_frames_for_arrows if region else render_frames)}
-    arrow_col = (96, 165, 250, 200)
+    arrow_col = (96, 165, 250, 210)
+
+    def _side_pt(box: dict, side: str) -> tuple[float, float]:
+        x, y, w, h = float(box["x"]), float(box["y"]), float(box["w"]), float(box["h"])
+        if side == "top":
+            return (x + w / 2, y)
+        if side == "bottom":
+            return (x + w / 2, y + h)
+        if side == "left":
+            return (x, y + h / 2)
+        if side == "right":
+            return (x + w, y + h / 2)
+        return (x + w / 2, y + h / 2)
+
     for arr in render_arrows:
         a, b = fmap.get(arr.get("from")), fmap.get(arr.get("to"))
         if not a or not b:
@@ -244,28 +361,60 @@ def render_board_png(
         ax, ay = a["x"] + a["w"] / 2, a["y"] + a["h"] / 2
         bx, by = b["x"] + b["w"] / 2, b["y"] + b["h"] / 2
         dx, dy = bx - ax, by - ay
-        if abs(dx) >= abs(dy):
-            x1, y1, x2, y2 = (a["x"] + a["w"], ay, b["x"], by) if dx >= 0 else (a["x"], ay, b["x"] + b["w"], by)
-        else:
-            x1, y1, x2, y2 = (ax, a["y"] + a["h"], bx, b["y"]) if dy >= 0 else (ax, a["y"], bx, b["y"] + b["h"])
+        fside = arr.get("from_side") or "auto"
+        tside = arr.get("to_side") or "auto"
+        if fside == "auto":
+            fside = ("right" if dx >= 0 else "left") if abs(dx) >= abs(dy) else ("bottom" if dy >= 0 else "top")
+        if tside == "auto":
+            tside = ("left" if dx >= 0 else "right") if abs(dx) >= abs(dy) else ("top" if dy >= 0 else "bottom")
+        x1, y1 = _side_pt(a, fside)
+        x2, y2 = _side_pt(b, tside)
         p1, p2 = (tx(x1), ty(y1)), (tx(x2), ty(y2))
-        draw.line([p1, p2], fill=arrow_col, width=max(2, int(3 * eff_scale)))
-        ang = math.atan2(p2[1] - p1[1], p2[0] - p1[0])
+        style = (arr.get("style") or "curve").lower()
+        lw = max(2, int(3 * eff_scale))
+        if style == "elbow":
+            horiz = fside in ("left", "right")
+            mx_w, my_w = (x1 + x2) / 2, (y1 + y2) / 2
+            pts = [p1, (tx(mx_w), ty(y1)), (tx(mx_w), ty(y2)), p2] if horiz else [p1, (tx(x1), ty(my_w)), (tx(x2), ty(my_w)), p2]
+            draw.line(pts, fill=arrow_col, width=lw, joint="curve")
+            tail_p, tip_p = pts[-2], pts[-1]
+            lbl_px, lbl_py = (pts[1][0] + pts[2][0]) // 2, (pts[1][1] + pts[2][1]) // 2
+        elif style == "curve":
+            side_dir = {"left": (-1.0, 0.0), "right": (1.0, 0.0), "top": (0.0, -1.0), "bottom": (0.0, 1.0)}
+            d1x, d1y = side_dir.get(fside, (1.0, 0.0))
+            d2x, d2y = side_dir.get(tside, (-1.0, 0.0))
+            dist = max(60.0, min(260.0, math.hypot(x2 - x1, y2 - y1) * 0.4))
+            cx1, cy1 = x1 + d1x * dist, y1 + d1y * dist
+            cx2, cy2 = x2 + d2x * dist, y2 + d2y * dist
+            pts = []
+            for st in range(21):
+                t = st / 20.0
+                mt = 1.0 - t
+                px_b = mt**3 * x1 + 3 * mt**2 * t * cx1 + 3 * mt * t**2 * cx2 + t**3 * x2
+                py_b = mt**3 * y1 + 3 * mt**2 * t * cy1 + 3 * mt * t**2 * cy2 + t**3 * y2
+                pts.append((tx(px_b), ty(py_b)))
+            draw.line(pts, fill=arrow_col, width=lw)
+            tail_p, tip_p = pts[-2], pts[-1]
+            lbl_px, lbl_py = pts[10]
+        else:
+            draw.line([p1, p2], fill=arrow_col, width=lw)
+            tail_p, tip_p = p1, p2
+            lbl_px, lbl_py = (p1[0] + p2[0]) // 2, (p1[1] + p2[1]) // 2
+        ang = math.atan2(tip_p[1] - tail_p[1], tip_p[0] - tail_p[0])
         hl = max(8, int(16 * eff_scale))
         draw.polygon([
-            p2,
-            (p2[0] - hl * math.cos(ang - 0.45), p2[1] - hl * math.sin(ang - 0.45)),
-            (p2[0] - hl * math.cos(ang + 0.45), p2[1] - hl * math.sin(ang + 0.45)),
+            tip_p,
+            (tip_p[0] - hl * math.cos(ang - 0.45), tip_p[1] - hl * math.sin(ang - 0.45)),
+            (tip_p[0] - hl * math.cos(ang + 0.45), tip_p[1] - hl * math.sin(ang + 0.45)),
         ], fill=arrow_col)
         if arr.get("label"):
-            mx, my = (p1[0] + p2[0]) // 2, (p1[1] + p2[1]) // 2
             lbl = str(arr["label"])
             tw = draw.textlength(lbl, font=sub_font)
             th = getattr(sub_font, "size", 12)
             pad = max(3, int(5 * eff_scale))
-            draw.rounded_rectangle([mx - tw / 2 - pad, my - th / 2 - pad, mx + tw / 2 + pad, my + th / 2 + pad],
+            draw.rounded_rectangle([lbl_px - tw / 2 - pad, lbl_py - th / 2 - pad, lbl_px + tw / 2 + pad, lbl_py + th / 2 + pad],
                                    radius=pad, fill=(15, 17, 24, 230))
-            draw.text((mx - tw / 2, my - th / 2 - 1), lbl, fill=(200, 215, 240, 255), font=sub_font)
+            draw.text((lbl_px - tw / 2, lbl_py - th / 2 - 1), lbl, fill=(200, 215, 240, 255), font=sub_font)
 
     draw_main = draw
 
@@ -306,6 +455,15 @@ def render_board_png(
             if it.get("is_primary"):
                 draw_main.rectangle([px, py, px + w_px, py + h_px], outline=(240, 185, 58, 255), width=max(2, int(3.5 * eff_scale)))
 
+            fb = (it.get("feedback") or "").strip().lower()
+            if fb in ("approve", "reject", "star"):
+                fb_col = {"approve": (22, 163, 74, 235), "reject": (220, 38, 38, 235), "star": (234, 179, 8, 240)}[fb]
+                fb_sym = {"approve": "✓", "reject": "✕", "star": "★"}[fb]
+                bs = max(18, int(22 * eff_scale))
+                bx0, by0 = px + w_px - bs - 4, py + 4
+                draw_main.rounded_rectangle([bx0, by0, bx0 + bs, by0 + bs], radius=max(4, bs // 4), fill=fb_col)
+                draw_main.text((bx0 + max(3, bs // 4), by0 + max(1, bs // 8)), fb_sym, fill=(255, 255, 255, 255), font=cap_font)
+
             caption = (it.get("note") or "").strip()
             if caption:
                 cap_h = max(18, int(26 * eff_scale))
@@ -315,11 +473,18 @@ def render_board_png(
         except Exception:
             continue
 
-    # 3. Draw Sticky Notes
+    # 3. Draw Sticky Notes & Section Headings
     note_font = _load_font(max(12, int(15 * eff_scale)), bold=False)
+    head_font = _load_font(max(18, int(30 * eff_scale)), bold=True)
     for n in render_notes:
         x0, y0 = tx(n["x"]), ty(n["y"])
         x1, y1 = tx(n["x"] + n["w"]), ty(n["y"] + n["h"])
+        if n.get("kind") == "heading":
+            col = _hex_to_rgba(n.get("color", "#e2e8f0"), 255)
+            draw_main.text((x0, y0 + max(4, int(8 * eff_scale))), (n.get("text") or "").strip()[:160], fill=col, font=head_font)
+            line_y = y1 - max(4, int(8 * eff_scale))
+            draw_main.line([(x0, line_y), (x1, line_y)], fill=(col[0], col[1], col[2], 140), width=max(2, int(2.5 * eff_scale)))
+            continue
         bg = _hex_to_rgba(n.get("color", "#f0b93a"), 245)
         draw_main.rounded_rectangle([x0, y0, x1, y1], radius=max(4, int(12 * eff_scale)), fill=bg, outline=(0, 0, 0, 70), width=max(1, int(2 * eff_scale)))
         text = (n.get("text") or "").strip()[:800]
@@ -334,24 +499,28 @@ def render_board_png(
         for li, line in enumerate(lines):
             draw_main.text((x0 + pad, y0 + pad + li * line_h), line, fill=(24, 26, 32, 255), font=note_font)
 
-    # 4. Id labels (agent views): small dark tags, only where there is room for them.
+    # 4. Compact ID labels (agent views): small corner tags that never hide titles or images.
     if labels:
-        lab_font = _load_font(13, bold=True)
+        lab_font = _load_font(10, bold=True)
 
         def tag(x: int, y: int, text: str, color=(255, 255, 255, 255), anchor_right: bool = False):
             tw = draw_main.textlength(text, font=lab_font)
-            x0 = x - tw - 10 if anchor_right else x
-            draw_main.rounded_rectangle([x0, y, x0 + tw + 10, y + 19], radius=5, fill=(10, 11, 15, 215))
-            draw_main.text((x0 + 5, y + 1), text, fill=color, font=lab_font)
+            x0 = x - tw - 8 if anchor_right else x
+            draw_main.rounded_rectangle([x0, y, x0 + tw + 8, y + 15], radius=3, fill=(10, 11, 15, 195))
+            draw_main.text((x0 + 4, y + 1), text, fill=color, font=lab_font)
 
         for it in sorted_items:
-            if ts(it["w"]) >= 70 and ts(it["h"]) >= 26:
-                tag(max(2, tx(it["x"]) + 4), max(2, ty(it["y"]) + 4), it["id"])
+            iw_px, ih_px = ts(it["w"]), ts(it["h"])
+            if iw_px >= 64 and ih_px >= 22:
+                if iw_px >= 110 and ih_px >= 48:
+                    tag(min(out_w - 2, tx(it["x"] + it["w"]) - 3), max(2, ty(it["y"] + it["h"]) - 18), it["id"], (245, 247, 252, 255), True)
+                else:
+                    tag(max(2, tx(it["x"]) + 3), max(2, ty(it["y"]) + 3), it["id"])
         for n in render_notes:
-            if ts(n["w"]) >= 90:
-                tag(min(out_w - 2, tx(n["x"] + n["w"]) - 4), max(2, ty(n["y"]) + 4), n["id"], (250, 220, 120, 255), True)
+            if ts(n["w"]) >= 80:
+                tag(min(out_w - 2, tx(n["x"] + n["w"]) - 3), max(2, ty(n["y"]) + 3), n["id"], (250, 220, 120, 255), True)
         for f in render_frames:
-            tag(max(2, tx(f["x"] + f["w"])), max(2, ty(f["y"]) - 26), f["id"], (140, 200, 255, 255), True)
+            tag(max(2, tx(f["x"] + f["w"])), max(2, ty(f["y"]) - 20), f["id"], (140, 200, 255, 255), True)
 
     out = io.BytesIO()
     canvas.save(out, format="PNG", compress_level=6)
@@ -368,29 +537,101 @@ def _paste_clipped(canvas: Image.Image, im: Image.Image, px: int, py: int) -> No
     canvas.alpha_composite(im, (px + sx, py + sy), (sx, sy, ex, ey))
 
 
-def render_contact_sheet(assets: list[dict], assets_dir: Path, cell: int = 200, max_w: int = 1000) -> bytes:
-    """Grid of thumbnails, each stamped with its asset id — lets an agent see many
-    candidate images in ONE small image instead of opening them one by one."""
-    gap, lab_h = 6, 20
-    cols = max(1, min(len(assets) or 1, max_w // (cell + gap)))
+def _draw_sheet_cell(sheet: Image.Image, draw: ImageDraw.ImageDraw, a: dict, assets_dir: Path,
+                     x: int, y: int, cell: int, font, small_font, meta: bool) -> None:
+    lab_h = 34 if meta else 20
+    dom_colors = []
+    try:
+        im = _open_scaled(a, assets_dir, cell, cell)
+        if im is not None:
+            im = im.convert("RGB")
+            if meta:
+                dom_colors = extract_dominant_colors(im, count=3)
+            im.thumbnail((cell, cell), Image.Resampling.LANCZOS)
+            sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
+    except Exception:
+        pass
+    draw.rectangle([x, y + cell, x + cell, y + cell + lab_h], fill=(24, 26, 36))
+    aspect = _aspect_label(a.get("width") or 0, a.get("height") or 0) if meta else ""
+    if meta and aspect:
+        aw = draw.textlength(aspect, font=small_font)
+        draw.text((x + cell - aw - 5, y + cell + 3), aspect, fill=(148, 163, 184), font=small_font)
+        id_txt = _fit_line(draw, a["id"], font, max(20, cell - int(aw) - 14))
+    else:
+        id_txt = _fit_line(draw, a["id"], font, cell - 8)
+    draw.text((x + 4, y + cell + 3), id_txt, fill=(235, 238, 245), font=font)
+    if meta:
+        bar_y0, bar_y1 = y + cell + 21, y + cell + 30
+        if dom_colors:
+            bw = (cell - 8) / float(len(dom_colors))
+            for ci, c in enumerate(dom_colors):
+                bx0 = int(round(x + 4 + ci * bw))
+                bx1 = int(round(x + 4 + (ci + 1) * bw))
+                draw.rectangle([bx0, bar_y0, bx1, bar_y1], fill=tuple(c["rgb"]))
+
+
+def render_contact_sheet(
+    assets: list[dict],
+    assets_dir: Path,
+    cell: int = 200,
+    max_w: int = 1000,
+    meta: bool = False,
+    cols: Optional[int] = None,
+) -> bytes:
+    """Grid of thumbnails, each stamped with its asset id (and optional ratio + 3-color bar)."""
+    gap = 8 if meta else 6
+    lab_h = 34 if meta else 20
+    if cols is None:
+        cols = min(5, len(assets) or 1) if cell >= 260 else max(1, min(len(assets) or 1, max_w // (cell + gap)))
+    else:
+        cols = max(1, min(len(assets) or 1, cols))
     rows = max(1, -(-len(assets) // cols))
     W, H = cols * (cell + gap) + gap, rows * (cell + lab_h + gap) + gap
     sheet = Image.new("RGB", (W, H), (12, 13, 18))
     draw = ImageDraw.Draw(sheet)
     font = _load_font(12, bold=True)
+    small_font = _load_font(11, bold=False)
     for i, a in enumerate(assets):
         x = gap + (i % cols) * (cell + gap)
         y = gap + (i // cols) * (cell + lab_h + gap)
-        try:
-            im = _open_scaled(a, assets_dir, cell, cell)
-            if im is not None:
-                im = im.convert("RGB")
-                im.thumbnail((cell, cell), Image.Resampling.LANCZOS)
-                sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
-        except Exception:
-            pass
-        draw.rectangle([x, y + cell, x + cell, y + cell + lab_h], fill=(28, 30, 40))
-        draw.text((x + 4, y + cell + 3), _fit_line(draw, a["id"], font, cell - 8), fill=(235, 238, 245), font=font)
+        _draw_sheet_cell(sheet, draw, a, assets_dir, x, y, cell, font, small_font, meta)
+    out = io.BytesIO()
+    sheet.save(out, format="PNG", compress_level=6)
+    return out.getvalue()
+
+
+def render_sectioned_contact_sheet(
+    sections: list[tuple[str, list[dict]]],
+    assets_dir: Path,
+    cell: int = 220,
+    meta: bool = True,
+    cols: int = 5,
+) -> bytes:
+    """Combined sheet with query/section headers for multi-search or grouped previews."""
+    gap, head_h = 8, 32
+    lab_h = 34 if meta else 20
+    cols = max(1, min(cols, max((len(items) for _, items in sections), default=1)))
+    W = cols * (cell + gap) + gap
+    H = gap
+    for _, items in sections:
+        rows = max(1, -(-len(items) // cols)) if items else 0
+        H += head_h + rows * (cell + lab_h + gap) + gap
+    sheet = Image.new("RGB", (max(240, W), max(120, H)), (12, 13, 18))
+    draw = ImageDraw.Draw(sheet)
+    hfont = _load_font(15, bold=True)
+    font = _load_font(12, bold=True)
+    small_font = _load_font(11, bold=False)
+    cy = gap
+    for title, items in sections:
+        draw.rounded_rectangle([gap, cy, W - gap, cy + head_h - 4], radius=6, fill=(28, 32, 46))
+        draw.text((gap + 10, cy + 6), f"{title} ({len(items)})", fill=(226, 232, 240), font=hfont)
+        cy += head_h
+        for i, a in enumerate(items):
+            x = gap + (i % cols) * (cell + gap)
+            y = cy + (i // cols) * (cell + lab_h + gap)
+            _draw_sheet_cell(sheet, draw, a, assets_dir, x, y, cell, font, small_font, meta)
+        rows = max(1, -(-len(items) // cols)) if items else 0
+        cy += rows * (cell + lab_h + gap) + gap
     out = io.BytesIO()
     sheet.save(out, format="PNG", compress_level=6)
     return out.getvalue()
@@ -409,18 +650,54 @@ def _is_refboard_export(d: Path) -> bool:
         return False
 
 
+def _build_portable_manifest(
+    project_name: str,
+    project_description: str,
+    board: dict,
+    assets_by_id: dict[str, dict],
+    asset_rel_paths: dict[str, str],
+) -> dict:
+    """Builds refboard.json for lossless portable folder & zip project packages."""
+    assets_meta = {}
+    for aid, rel in asset_rel_paths.items():
+        a = assets_by_id.get(aid) or {}
+        assets_meta[aid] = {
+            "file": rel,
+            "title": a.get("title", ""),
+            "description": a.get("description", ""),
+            "source_url": a.get("source_url", ""),
+            "pin_id": a.get("pin_id", ""),
+            "board_source": a.get("board_source", ""),
+            "collection": a.get("collection", ""),
+            "tags": list(a.get("tags") or []),
+            "sha256": a.get("sha256", ""),
+        }
+    return {
+        "format": "refboard-project",
+        "format_version": 1,
+        "project": {
+            "name": project_name,
+            "description": project_description or "",
+        },
+        "board": board,
+        "assets": assets_meta,
+    }
+
+
 def export_project_folders(
     project_name: str,
     board: dict,
     assets_by_id: dict[str, dict],
     assets_dir: Path,
     export_root: Path,
+    project_description: str = "",
 ) -> dict:
     """
     Exports each Frame of the board into a clean folder containing:
       - Copied full-res images (prefixed ANA_ / DESTEK_)
-      - frame_collage.png (PureRef-ready)
+      - _pano_kolaj.png (PureRef-ready)
       - README.md (for Blender/Unity AI agents listing each image and 'bundan ne alıyorum' note)
+      - refboard.json (lossless project manifest so the whole folder or zip can be re-imported)
     """
     base = _slugify(project_name)
     proj_dir = export_root / base
@@ -446,6 +723,7 @@ def export_project_folders(
     assigned_item_ids: set[str] = set()
     summary_lines = [f"# {project_name} — Referans Paketi\n"]
     exported_frames = []
+    asset_rel_paths: dict[str, str] = {}
 
     for idx, f in enumerate(frames, start=1):
         folder_name = f"{idx:02d}_{_slugify(f.get('title', f'bolum_{idx}'))}"
@@ -474,6 +752,7 @@ def export_project_folders(
             ext = src.suffix
             dst_name = f"{j:02d}_{prefix}_{asset['id'][:8]}{ext}"
             shutil.copy2(src, f_dir / dst_name)
+            asset_rel_paths.setdefault(asset["id"], f"{folder_name}/{dst_name}")
             copied += 1
             note = (it.get("note") or asset.get("title") or "").strip()
             tags = ", ".join(it.get("tags") or [])
@@ -506,13 +785,187 @@ def export_project_folders(
                 continue
             src = assets_dir / asset["filename"]
             if src.exists():
-                shutil.copy2(src, u_dir / f"{j:02d}_{asset['id'][:8]}{src.suffix}")
+                dst_name = f"{j:02d}_{asset['id'][:8]}{src.suffix}"
+                shutil.copy2(src, u_dir / dst_name)
+                asset_rel_paths.setdefault(asset["id"], f"00_Genel_Serbest/{dst_name}")
         summary_lines.append(f"- **00_Genel_Serbest/** — {len(unassigned)} görsel")
 
+    # Ensure every asset used in board (even duplicate placements) is mapped
+    for it in items:
+        aid = it.get("asset_id")
+        if aid and aid not in asset_rel_paths and aid in assets_by_id:
+            src = assets_dir / assets_by_id[aid]["filename"]
+            if src.exists():
+                extra_dir = proj_dir / "_assets"
+                extra_dir.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, extra_dir / src.name)
+                asset_rel_paths[aid] = f"_assets/{src.name}"
+
+    manifest = _build_portable_manifest(project_name, project_description, board, assets_by_id, asset_rel_paths)
+    (proj_dir / "refboard.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
     (proj_dir / "README.md").write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
 
     return {
         "export_path": str(proj_dir),
         "frames": exported_frames,
         "unassigned_count": len(unassigned),
+    }
+
+
+def build_project_zip_bytes(
+    project_name: str,
+    project_description: str,
+    board: dict,
+    assets_by_id: dict[str, dict],
+    assets_dir: Path,
+) -> bytes:
+    """Creates a portable .zip project package (images in folders + README.md + refboard.json)."""
+    root = _slugify(project_name)
+    frames = board.get("frames") or []
+    items = board.get("items") or []
+    assigned: set[str] = set()
+    asset_rel_paths: dict[str, str] = {}
+    summary = [f"# {project_name} — Referans Paketi\n"]
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        for idx, f in enumerate(frames, start=1):
+            folder_name = f"{idx:02d}_{_slugify(f.get('title', f'bolum_{idx}'))}"
+            f_items = [it for it in items if it["id"] not in assigned and item_in_frame(it, f)]
+            f_items.sort(key=lambda it: (0 if it.get("is_primary") else 1, it.get("x", 0), it.get("y", 0)))
+            md = [f"# {f.get('title', folder_name)}\n"]
+            if f.get("subtitle"):
+                md.append(f"> {f['subtitle']}\n")
+            md.append("")
+            for j, it in enumerate(f_items, start=1):
+                assigned.add(it["id"])
+                asset = assets_by_id.get(it.get("asset_id"))
+                if not asset:
+                    continue
+                src = assets_dir / asset["filename"]
+                if not src.exists():
+                    continue
+                prefix = "ANA" if it.get("is_primary") else "DESTEK"
+                dst_name = f"{j:02d}_{prefix}_{asset['id'][:8]}{src.suffix}"
+                rel = f"{folder_name}/{dst_name}"
+                if asset["id"] not in asset_rel_paths:
+                    asset_rel_paths[asset["id"]] = rel
+                zf.write(src, f"{root}/{rel}")
+                note = (it.get("note") or asset.get("title") or "").strip()
+                md.append(f"- **{dst_name}** ({'Ana Referans' if it.get('is_primary') else 'Destek'}): {note or 'Not eklenmedi'}")
+            zf.writestr(f"{root}/{folder_name}/README.md", "\n".join(md) + "\n")
+            summary.append(f"- **{folder_name}/** — {len(f_items)} görsel")
+
+        unassigned = [it for it in items if it["id"] not in assigned]
+        if unassigned:
+            for j, it in enumerate(unassigned, start=1):
+                asset = assets_by_id.get(it.get("asset_id"))
+                if not asset:
+                    continue
+                src = assets_dir / asset["filename"]
+                if not src.exists():
+                    continue
+                rel = f"00_Genel_Serbest/{j:02d}_{asset['id'][:8]}{src.suffix}"
+                if asset["id"] not in asset_rel_paths:
+                    asset_rel_paths[asset["id"]] = rel
+                zf.write(src, f"{root}/{rel}")
+            summary.append(f"- **00_Genel_Serbest/** — {len(unassigned)} görsel")
+
+        manifest = _build_portable_manifest(project_name, project_description, board, assets_by_id, asset_rel_paths)
+        zf.writestr(f"{root}/refboard.json", json.dumps(manifest, ensure_ascii=False, indent=2))
+        zf.writestr(f"{root}/README.md", "\n".join(summary) + "\n")
+    return buf.getvalue()
+
+
+def export_frame_brief(
+    project_name: str,
+    board: dict,
+    frame_id: str,
+    assets_by_id: dict[str, dict],
+    assets_dir: Path,
+    out_dir: Path,
+) -> dict:
+    """Exports a self-contained single-frame agent brief (frame.png, brief.md, palette, full-res images)."""
+    frames = board.get("frames") or []
+    f = next((x for x in frames if x.get("id") == frame_id), None)
+    if not f:
+        raise ValueError(f"Çerçeve bulunamadı: {frame_id}")
+    fmap = {fr["id"]: fr for fr in frames}
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    f_items = [it for it in (board.get("items") or []) if item_in_frame(it, f)]
+    f_items.sort(key=lambda it: (0 if it.get("is_primary") else 1, it.get("y", 0), it.get("x", 0)))
+    f_notes = [n for n in (board.get("notes") or []) if item_in_frame(n, f)]
+    arrows = board.get("arrows") or []
+    incoming = [a for a in arrows if a.get("to") == frame_id]
+    outgoing = [a for a in arrows if a.get("from") == frame_id]
+
+    png_bytes = render_board_png(board, assets_by_id, assets_dir, frame_id=frame_id, max_dim=3200, bg_color=(10, 11, 15, 255), labels=False)
+    (out_dir / "frame.png").write_bytes(png_bytes)
+
+    used_assets = [assets_by_id[it["asset_id"]] for it in f_items if it.get("asset_id") in assets_by_id]
+    palette = extract_palette_from_assets(used_assets, assets_dir, count=6)
+
+    md = [
+        f"# {f.get('title', frame_id)} — Agent Brief",
+        f"Proje: **{project_name}** (`{frame_id}`)",
+        "",
+    ]
+    if f.get("subtitle"):
+        md.extend([f"> {f['subtitle']}", ""])
+    if palette:
+        md.append("## Dominant Renk Paleti")
+        md.append(", ".join(f"`{c['hex']}` ({round(c['pct']*100)}%)" for c in palette))
+        md.append("")
+    if incoming or outgoing:
+        md.append("## Bağlantılar")
+        for a in incoming:
+            src_t = (fmap.get(a.get("from")) or {}).get("title", a.get("from"))
+            md.append(f"- Gelen: **{src_t}** (`{a.get('from')}`) {('— ' + a['label']) if a.get('label') else ''}")
+        for a in outgoing:
+            dst_t = (fmap.get(a.get("to")) or {}).get("title", a.get("to"))
+            md.append(f"- Giden: **{dst_t}** (`{a.get('to')}`) {('— ' + a['label']) if a.get('label') else ''}")
+        md.append("")
+    if f_notes:
+        md.append("## Notlar")
+        for n in f_notes:
+            md.append(f"- {(n.get('text') or '').strip()}")
+        md.append("")
+
+    md.append("## Referans Görseller")
+    files_copied = []
+    for j, it in enumerate(f_items, start=1):
+        asset = assets_by_id.get(it.get("asset_id"))
+        if not asset:
+            continue
+        src = assets_dir / asset["filename"]
+        if not src.exists():
+            continue
+        prefix = "ANA" if it.get("is_primary") else "REF"
+        dst_name = f"{j:02d}_{prefix}_{asset['id'][:8]}{src.suffix}"
+        shutil.copy2(src, out_dir / dst_name)
+        files_copied.append(dst_name)
+        flags = []
+        if it.get("is_primary"):
+            flags.append("ANA REFERANS")
+        if it.get("grayscale"):
+            flags.append("gri")
+        if it.get("flip_x"):
+            flags.append("yatay çevrik")
+        if it.get("feedback"):
+            flags.append(f"geri bildirim={it['feedback']}")
+        flag_str = f" [{', '.join(flags)}]" if flags else ""
+        note = (it.get("note") or asset.get("title") or "").strip()
+        md.append(f"- **{dst_name}**{flag_str} (`{asset['width']}x{asset['height']}`): {note or 'Not yok'}")
+        if asset.get("source_url"):
+            md.append(f"  - Kaynak: {asset['source_url']}")
+
+    brief_path = out_dir / "brief.md"
+    brief_path.write_text("\n".join(md) + "\n", encoding="utf-8")
+    return {
+        "out_dir": str(out_dir),
+        "brief_path": str(brief_path),
+        "frame_png": str(out_dir / "frame.png"),
+        "image_count": len(files_copied),
+        "palette": palette,
     }

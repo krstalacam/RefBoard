@@ -13,7 +13,10 @@ import sys
 from pathlib import Path as _P
 sys.path.insert(0, str(_P(__file__).resolve().parent))  # embedded Python doesn't add the script dir
 
+import copy
+import io
 import json
+import math
 import os
 import random
 import re
@@ -21,6 +24,7 @@ import shutil
 import threading
 import time
 import uuid
+import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from pathlib import Path
@@ -32,7 +36,18 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
-from exporter import export_project_folders, item_in_frame, render_board_png, render_contact_sheet
+from exporter import (
+    build_project_zip_bytes,
+    compute_dhash,
+    export_frame_brief,
+    export_project_folders,
+    extract_palette_from_assets,
+    item_in_frame,
+    render_board_png,
+    render_contact_sheet,
+    render_palette_strip_png,
+    render_sectioned_contact_sheet,
+)
 from pinterest_importer import (
     classify_url,
     create_session,
@@ -65,6 +80,9 @@ DATA_LOCK = threading.RLock()
 IMPORT_JOBS: dict[str, dict[str, Any]] = {}
 MAX_HISTORY = 80
 MAX_AGENT_BACKUPS = 10  # per project; user-made backups are never pruned
+PROJECTS_REV = 1
+ASSETS_REV = 1
+DHASH_CACHE: dict[str, int] = {}
 
 
 def _now_iso() -> str:
@@ -130,7 +148,7 @@ def _board_snapshot(board: dict) -> dict:
 
 DEMO_NOTE = (
     "RefBoard'a hoş geldin 👋\n"
-    "• Görsel ekle: dosyayı sürükle, Ctrl+V ile yapıştır ya da Pinterest linki ver.\n"
+    "• Görsel ekle: dosya ya da klasör sürükle, Ctrl+V ile yapıştır ya da Pinterest linki ver.\n"
     "• Gezin: tekerlekle yakınlaş, orta tuş ya da Space + sürükle ile kaydır, F ile sığdır.\n"
     "• Çerçeve: bir konuyu/mekânı toplar; içine bıraktığın görsel ona ait olur.\n"
     "• G gri ton, P seçilenleri ızgaraya diz, Tab panelleri gizle.\n"
@@ -141,8 +159,8 @@ DEMO_NOTE = (
 def _demo_board(asset_ids: list[str]) -> dict:
     """First-run board: one frame with two images and notes that explain the basics."""
     items = []
-    spots = [(40, 90, 520, 347, "Ana referans: renk ve ışık buradan", True),
-             (600, 90, 300, 367, "Destek: kompozisyon fikri", False)]
+    spots = [(40, 90, 380, 459, "Ana referans: renk ve ışık buradan", True),
+             (450, 90, 316, 459, "Destek: kompozisyon fikri", False)]
     for i, (aid, (x, y, w, h, note, primary)) in enumerate(zip(asset_ids, spots)):
         items.append({"id": f"itm_demo{i + 1}", "asset_id": aid, "x": x, "y": y, "w": w, "h": h, "z": i + 1,
                       "is_primary": primary, "grayscale": False, "flip_x": False, "opacity": 1, "note": note})
@@ -153,12 +171,12 @@ def _demo_board(asset_ids: list[str]) -> dict:
         "frames": [{
             "id": "frame_demo", "title": "Örnek çerçeve",
             "subtitle": "Görselleri buraya sürükle · başlığa çift tıklayıp değiştir",
-            "x": 0, "y": 0, "w": 960, "h": 560, "color": "#4ea8de",
+            "x": 0, "y": 0, "w": 810, "h": 610, "color": "#4ea8de",
         }],
         "items": items,
         "notes": [
-            {"id": "note_demo_help", "x": 1020, "y": 0, "w": 420, "h": 300, "color": "#fef08a", "text": DEMO_NOTE},
-            {"id": "note_demo_tip", "x": 1020, "y": 340, "w": 420, "h": 140, "color": "#a7f3d0",
+            {"id": "note_demo_help", "x": 870, "y": 0, "w": 420, "h": 300, "color": "#fef08a", "text": DEMO_NOTE},
+            {"id": "note_demo_tip", "x": 870, "y": 340, "w": 420, "h": 140, "color": "#a7f3d0",
              "text": "İpucu: bu projeyi silip kendi projeni oluşturabilirsin (üstteki proje menüsü → +)."},
         ],
         "arrows": [],
@@ -167,11 +185,15 @@ def _demo_board(asset_ids: list[str]) -> dict:
 
 def _seed_demo_project() -> dict:
     asset_ids = []
-    for name, title in (("demo-mountains.jpg", "Örnek: dağlar"), ("demo-sea.jpg", "Örnek: kıyı")):
+    demo_specs = (
+        ("demo-pin1.jpg", "Örnek: karakter / ışık", "https://www.pinterest.com/pin/935552522619452010/", "935552522619452010"),
+        ("demo-pin2.gif", "Örnek: hareket / kompozisyon", "https://www.pinterest.com/pin/935552522619452911/", "935552522619452911"),
+    )
+    for name, title, src_url, pid in demo_specs:
         f = STATIC_DIR / "demo" / name
         if f.exists():
-            info = save_image_bytes(f.read_bytes(), ASSETS_DIR, THUMBS_DIR, ".jpg")
-            asset, _ = register_or_get_asset(info, title=title, tags=["örnek"])
+            info = save_image_bytes(f.read_bytes(), ASSETS_DIR, THUMBS_DIR, f.suffix)
+            asset, _ = register_or_get_asset(info, title=title, source_url=src_url, pin_id=pid, tags=["örnek", "pinterest"])
             asset_ids.append(asset["id"])
     return _demo_board(asset_ids)
 
@@ -240,8 +262,10 @@ def load_assets() -> list[dict]:
 
 
 def save_assets(assets: list[dict]) -> None:
+    global ASSETS_REV
     with DATA_LOCK:
         _atomic_write_json(ASSETS_INDEX_FILE, {"assets": assets})
+        ASSETS_REV += 1
 
 
 def register_or_get_asset(
@@ -251,21 +275,32 @@ def register_or_get_asset(
     source_url: str = "",
     pin_id: str = "",
     board_source: str = "",
+    collection: str = "",
     tags: Optional[list[str]] = None,
 ) -> tuple[dict, bool]:
+    col = (collection or "").strip()[:80]
     with DATA_LOCK:
         assets = load_assets()
         for existing in assets:
             if pin_id and existing.get("pin_id") == pin_id:
+                changed = False
                 merged_tags = list(existing.get("tags") or [])
                 for t in tags or []:
                     if t and t not in merged_tags:
                         merged_tags.append(t)
                 if merged_tags != existing.get("tags"):
                     existing["tags"] = merged_tags
+                    changed = True
+                if col and not existing.get("collection"):
+                    existing["collection"] = col
+                    changed = True
+                if changed:
                     save_assets(assets)
                 return existing, False
             if existing.get("sha256") == file_info["sha256"]:
+                if col and not existing.get("collection"):
+                    existing["collection"] = col
+                    save_assets(assets)
                 return existing, False
 
         asset = {
@@ -283,6 +318,7 @@ def register_or_get_asset(
             "source_url": source_url,
             "pin_id": pin_id,
             "board_source": board_source,
+            "collection": col,
             "tags": [t for t in (tags or []) if t],
             "created_at": _now_iso(),
         }
@@ -297,8 +333,10 @@ def load_projects() -> list[dict]:
 
 
 def save_projects(projects: list[dict]) -> None:
+    global PROJECTS_REV
     with DATA_LOCK:
         _atomic_write_json(PROJECTS_INDEX_FILE, {"projects": projects})
+        PROJECTS_REV += 1
 
 
 def _safe_project_dir(project_id: str) -> Path:
@@ -506,20 +544,25 @@ _item_inside_frame = item_in_frame
 # and the error lists the allowed fields so the caller can fix it in one try.
 _OP_FIELDS: dict[str, set[str]] = {
     "place_asset": {"asset_id", "frame_id", "x", "y", "w", "h", "z", "id", "is_primary",
-                    "grayscale", "flip_x", "opacity", "note", "auto_pack"},
+                    "grayscale", "flip_x", "opacity", "note", "feedback", "auto_pack"},
     "move_items": {"item_ids", "frame_id", "x", "y", "dx", "dy", "auto_pack"},
     "update_item": {"item_id", "x", "y", "w", "h", "z", "is_primary", "grayscale", "flip_x",
-                    "opacity", "note"},
+                    "opacity", "note", "feedback"},
     "delete_items": {"item_ids"},
-    "pack_frame": {"frame_id", "gap", "fit"},
+    "pack_frame": {"frame_id", "gap", "fit", "reflow"},
     "create_frame": {"id", "title", "subtitle", "x", "y", "w", "h", "color", "bg_opacity"},
-    "update_frame": {"frame_id", "title", "subtitle", "x", "y", "w", "h", "color", "bg_opacity"},
+    "update_frame": {"frame_id", "title", "subtitle", "x", "y", "w", "h", "color", "bg_opacity", "with_items"},
+    "move_frame": {"frame_id", "dx", "dy", "x", "y"},
     "delete_frame": {"frame_id"},
+    "layout_frames": {"gap_x", "gap_y", "frame_ids"},
+    "clear_board": {"keep_frames", "keep_notes"},
     "set_grayscale_all": {"enabled"},
-    "create_note": {"id", "x", "y", "w", "h", "color", "text"},
-    "update_note": {"note_id", "x", "y", "w", "h", "color", "text"},
+    "create_note": {"id", "x", "y", "w", "h", "color", "text", "kind"},
+    "create_heading": {"id", "x", "y", "w", "h", "color", "text"},
+    "update_note": {"note_id", "x", "y", "w", "h", "color", "text", "kind"},
     "delete_note": {"note_id"},
-    "create_arrow": {"id", "from", "to", "label"},
+    "create_arrow": {"id", "from", "to", "label", "style", "from_side", "to_side"},
+    "update_arrow": {"arrow_id", "label", "style", "from_side", "to_side"},
     "delete_arrow": {"arrow_id"},
 }
 _OP_REQUIRED: dict[str, tuple[str, ...]] = {
@@ -530,12 +573,17 @@ _OP_REQUIRED: dict[str, tuple[str, ...]] = {
     "pack_frame": ("frame_id",),
     "create_frame": ("title",),
     "update_frame": ("frame_id",),
+    "move_frame": ("frame_id",),
     "delete_frame": ("frame_id",),
+    "layout_frames": (),
+    "clear_board": (),
     "set_grayscale_all": ("enabled",),
     "create_note": ("text",),
+    "create_heading": ("text",),
     "update_note": ("note_id",),
     "delete_note": ("note_id",),
     "create_arrow": ("from", "to"),
+    "update_arrow": ("arrow_id",),
     "delete_arrow": ("arrow_id",),
 }
 
@@ -575,6 +623,28 @@ def _overlap_area(a: tuple, b: tuple) -> float:
 FRAME_TITLE_BAND = 48  # floating frame title is drawn ~45px above frame.y
 
 
+def _estimate_note_height(text: str, w: float) -> int:
+    chars_per_line = max(10, int(max(40.0, float(w or 280) - 32.0) / 7.8))
+    lines = 0
+    for para in (text or "").split("\n"):
+        if not para:
+            lines += 1
+            continue
+        cur = 0
+        for word in para.split(" "):
+            add = len(word) + (1 if cur else 0)
+            if cur and cur + add > chars_per_line:
+                lines += 1
+                cur = len(word)
+            else:
+                cur += add
+            while cur > chars_per_line:
+                lines += 1
+                cur -= chars_per_line
+        lines += 1
+    return max(72, min(1600, lines * 21 + 38))
+
+
 def lint_board(board: dict, assets_by_id: Optional[dict] = None) -> list[str]:
     """Geometry/consistency checker. Returns short, deterministic warning strings."""
     frames = board.get("frames") or []
@@ -596,12 +666,18 @@ def lint_board(board: dict, assets_by_id: Optional[dict] = None) -> list[str]:
         return x0, y0 - FRAME_TITLE_BAND, x1, y1
 
     for i, a in enumerate(frames):
+        ab = frame_box(a)
         for b in frames[i + 1:]:
-            if _overlap_area(frame_box(a), frame_box(b)) > 0:
-                out.append(f"çerçeve çakışması: {a['id']} ↔ {b['id']}")
+            bb = frame_box(b)
+            if _overlap_area(ab, bb) > 0:
+                need_y = int(math.ceil(min(ab[3] - bb[1], bb[3] - ab[1]) + 1))
+                need_x = int(math.ceil(min(ab[2] - bb[0], bb[2] - ab[0]) + 1))
+                hint = f"dy:+{need_y}px gerekir" if need_y <= need_x else f"dx:+{need_x}px gerekir"
+                out.append(f"çerçeve çakışması: {a['id']} ↔ {b['id']} ({hint})")
 
     for n in notes:
         nr = _rect(n)
+        is_head = n.get("kind") == "heading"
         for f in frames:
             x0, y0, x1, _ = _rect(f)
             if _overlap_area(nr, (x0, y0 - FRAME_TITLE_BAND, x1, y0 + (44 if f.get("subtitle") else 0))) > 0:
@@ -612,6 +688,10 @@ def lint_board(board: dict, assets_by_id: Optional[dict] = None) -> list[str]:
         for m in notes:
             if m is not n and m["id"] > n["id"] and _overlap_area(nr, _rect(m)) > 0:
                 out.append(f"not çakışması: {n['id']} ↔ {m['id']}")
+        if not is_head:
+            est_h = _estimate_note_height(n.get("text") or "", n.get("w") or 280)
+            if est_h > float(n.get("h") or 0) + 18:
+                out.append(f"not metni taşıyor: {n['id']} (önerilen h≥{est_h})")
 
     for i, a in enumerate(items):
         ra = _rect(a)
@@ -685,7 +765,7 @@ def _fit_frame_in_board(board: dict, frame_id: str, gap: int = 20) -> int:
     for k in range(1, n + 1):
         rows = split(k)
         hs = [(W - gap * (len(r) - 1)) / sum(ratios[j] for j in r) for r in rows]
-        fixed = gap * (len(rows) - 1) + sum(30 for r in rows if any(cap[j] for j in r))
+        fixed = gap * (len(rows) - 1) + sum(36 for r in rows if any(cap[j] for j in r))
         sc = min(1.0, (H - fixed) / sum(hs)) if sum(hs) > 0 else 1.0
         if sc <= 0:
             continue
@@ -703,7 +783,7 @@ def _fit_frame_in_board(board: dict, frame_id: str, gap: int = 20) -> int:
             it["w"], it["h"] = max(40, int(round(rh * ratios[j]))), max(40, int(round(rh)))
             x += rh * ratios[j] + gap
         right = max(right, x - gap)
-        y += rh + gap + (30 if any(cap[j] for j in r) else 0)
+        y += rh + gap + (36 if any(cap[j] for j in r) else 0)
     f["h"] = int(round(y - gap - float(f["y"]) + pad))
     f["w"] = max(320, int(round(right - float(f["x"]) + pad)))
     return n
@@ -737,7 +817,7 @@ def _pack_frame_in_board(board: dict, frame_id: str, gap: int = 20) -> int:
         h = max(40.0, float(it.get("h", 200)))
         if in_row > 0 and x + w > float(f["x"]) + pad_x + max_row_w + 4:
             x = float(f["x"]) + pad_x
-            y += row_max_h + gap + (30 if row_has_cap else 0)
+            y += row_max_h + gap + (36 if row_has_cap else 0)
             row_max_h = 0.0
             row_has_cap = False
             in_row = 0
@@ -750,12 +830,101 @@ def _pack_frame_in_board(board: dict, frame_id: str, gap: int = 20) -> int:
             row_has_cap = True
         in_row += 1
 
-    total_h = (y + row_max_h + (30 if row_has_cap else 0)) - float(f["y"])
+    total_h = (y + row_max_h + (36 if row_has_cap else 0)) - float(f["y"])
     if total_h + 36 > float(f["h"]):
         f["h"] = int(round(total_h + 42))
     if used_max_w + pad_x * 2 > float(f["w"]):
         f["w"] = int(round(used_max_w + pad_x * 2))
     return len(inside)
+
+
+def _move_frame_contents(board: dict, f: dict, dx: float, dy: float) -> int:
+    """Shifts a frame and every item/note whose center lies inside it by (dx, dy)."""
+    if not dx and not dy:
+        return 0
+    idx, idy = int(round(dx)), int(round(dy))
+    moved = 0
+    for coll in (board.get("items") or [], board.get("notes") or []):
+        for obj in coll:
+            if _item_inside_frame(obj, f):
+                obj["x"] = int(obj.get("x", 0)) + idx
+                obj["y"] = int(obj.get("y", 0)) + idy
+                moved += 1
+    f["x"] = int(f.get("x", 0)) + idx
+    f["y"] = int(f.get("y", 0)) + idy
+    return moved
+
+
+def _reflow_overlaps_below(board: dict, anchor_id: str, gap_y: int = 160) -> list[str]:
+    """After a frame grows, pushes any overlapping frames below it (with contents) down."""
+    frames = board.get("frames") or []
+    fmap = {fr["id"]: fr for fr in frames}
+    if anchor_id not in fmap:
+        return []
+    queue = [anchor_id]
+    shifted: list[str] = []
+    limit = max(8, len(frames) * 3)
+    steps = 0
+    while queue and steps < limit:
+        steps += 1
+        cur_id = queue.pop(0)
+        a = fmap[cur_id]
+        ax0, ay0, ax1, ay1 = float(a["x"]), float(a["y"]) - FRAME_TITLE_BAND, float(a["x"]) + float(a["w"]), float(a["y"]) + float(a["h"])
+        others = sorted((fr for fr in frames if fr["id"] != cur_id), key=lambda x: float(x["y"]))
+        for b in others:
+            bx0, by0, bx1, by1 = float(b["x"]), float(b["y"]) - FRAME_TITLE_BAND, float(b["x"]) + float(b["w"]), float(b["y"]) + float(b["h"])
+            if min(ax1, bx1) <= max(ax0, bx0):
+                continue
+            if float(b["y"]) + float(b["h"]) * 0.5 < float(a["y"]) + float(a["h"]) * 0.5 and float(b["y"]) < float(a["y"]):
+                continue
+            if by0 < ay1 + 48 and ay0 < by1:
+                need_dy = int(round((ay1 + gap_y) - float(b["y"])))
+                if need_dy > 0:
+                    _move_frame_contents(board, b, 0, need_dy)
+                    if b["id"] not in shifted:
+                        shifted.append(b["id"])
+                    queue.append(b["id"])
+    return shifted
+
+
+def _layout_frames_in_board(board: dict, gap_x: int = 180, gap_y: int = 220, frame_ids: Optional[list[str]] = None) -> list[str]:
+    """Preserves visual rows and aligns frames horizontally/vertically with zero overlap."""
+    all_frames = board.get("frames") or []
+    target_set = set(frame_ids) if frame_ids else {f["id"] for f in all_frames}
+    targets = [f for f in all_frames if f["id"] in target_set]
+    if not targets:
+        return []
+    targets.sort(key=lambda f: (float(f["y"]), float(f["x"])))
+    rows: list[list[dict]] = []
+    for f in targets:
+        f_cy = float(f["y"]) + float(f["h"]) * 0.5
+        placed = False
+        for row in rows:
+            r_top = min(float(x["y"]) for x in row)
+            r_bot = max(float(x["y"]) + float(x["h"]) for x in row)
+            if r_top <= f_cy <= r_bot or abs(float(f["y"]) - r_top) < min(float(f["h"]), r_bot - r_top) * 0.55:
+                row.append(f)
+                placed = True
+                break
+        if not placed:
+            rows.append([f])
+
+    min_x = min(float(f["x"]) for f in targets)
+    cur_y = min(float(f["y"]) for f in targets)
+    moved_ids: list[str] = []
+    for row in rows:
+        row.sort(key=lambda f: float(f["x"]))
+        cur_x = min_x
+        row_h = max(float(f["h"]) for f in row)
+        for f in row:
+            dx = cur_x - float(f["x"])
+            dy = cur_y - float(f["y"])
+            if abs(dx) >= 1 or abs(dy) >= 1:
+                _move_frame_contents(board, f, dx, dy)
+                moved_ids.append(f["id"])
+            cur_x = float(f["x"]) + float(f["w"]) + gap_x
+        cur_y += row_h + gap_y + FRAME_TITLE_BAND
+    return moved_ids
 
 
 def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], index: int = 0) -> dict:
@@ -792,6 +961,9 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
         else:
             x = int(op.get("x") or 0)
             y = int(op.get("y") or 0)
+        fb = str(op.get("feedback") or "").strip().lower()
+        if fb not in ("", "approve", "reject", "star"):
+            raise HTTPException(status_code=400, detail=f"Geçersiz feedback: {fb!r} (approve/reject/star)")
         item = {
             "id": op.get("id") or f"itm_{uuid.uuid4().hex[:8]}",
             "asset_id": aid,
@@ -803,6 +975,8 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
             "opacity": float(op.get("opacity", 1.0)),
             "note": str(op.get("note") or ""),
         }
+        if fb:
+            item["feedback"] = fb
         items.append(item)
         if frame_id and op.get("auto_pack", True):
             _pack_frame_in_board(board, frame_id)
@@ -851,6 +1025,14 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
             it["opacity"] = max(0.1, min(1.0, float(op["opacity"])))
         if op.get("note") is not None:
             it["note"] = str(op["note"])
+        if "feedback" in op:
+            fb = str(op.get("feedback") or "").strip().lower()
+            if fb in ("", "none"):
+                it.pop("feedback", None)
+            elif fb in ("approve", "reject", "star"):
+                it["feedback"] = fb
+            else:
+                raise HTTPException(status_code=400, detail=f"Geçersiz feedback: {fb!r} (approve/reject/star)")
         return {"updated": iid}
 
     if kind == "delete_items":
@@ -861,18 +1043,23 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
         return {"deleted": before - len(board["items"])}
 
     if kind == "pack_frame":
+        fid = op.get("frame_id", "")
         gap = int(op.get("gap", 20))
-        if op.get("fit"):
-            return {"packed": _fit_frame_in_board(board, op.get("frame_id", ""), gap)}
-        return {"packed": _pack_frame_in_board(board, op.get("frame_id", ""), gap)}
+        packed = _fit_frame_in_board(board, fid, gap) if op.get("fit") else _pack_frame_in_board(board, fid, gap)
+        reflowed = _reflow_overlaps_below(board, fid) if op.get("reflow", True) else []
+        f = next((x for x in frames if x.get("id") == fid), None)
+        out = {"packed": packed}
+        if f:
+            out["rect"] = [f["x"], f["y"], f["w"], f["h"]]
+        if reflowed:
+            out["reflowed"] = reflowed
+        return out
 
     if kind == "create_frame":
         _ensure_new_id(board, op.get("id"), index)
         fx, fy = op.get("x"), op.get("y")
         if fx is None and fy is None and frames:
-            # No position given: put it right of the existing frames (140px gap) instead
-            # of stacking it on top of whatever sits at (0,0).
-            fx = max(int(fr["x"]) + int(fr["w"]) for fr in frames) + 140
+            fx = max(int(fr["x"]) + int(fr["w"]) for fr in frames) + 160
             fy = min(int(fr["y"]) for fr in frames)
         f = {
             "id": op.get("id") or f"frame_{uuid.uuid4().hex[:6]}",
@@ -886,7 +1073,17 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
             "bg_opacity": max(0.0, min(1.0, float(op.get("bg_opacity", 0.0)))),
         }
         frames.append(f)
-        return {"created_frame": f["id"]}
+        return {"created_frame": f["id"], "rect": [f["x"], f["y"], f["w"], f["h"]]}
+
+    if kind == "move_frame":
+        fid = op.get("frame_id")
+        f = next((x for x in frames if x["id"] == fid), None)
+        if not f:
+            raise HTTPException(status_code=404, detail=f"Çerçeve bulunamadı: {fid}")
+        dx = (int(op["x"]) - int(f["x"])) if op.get("x") is not None else int(op.get("dx") or 0)
+        dy = (int(op["y"]) - int(f["y"])) if op.get("y") is not None else int(op.get("dy") or 0)
+        moved_items = _move_frame_contents(board, f, dx, dy)
+        return {"moved_frame": fid, "moved_items": moved_items, "rect": [f["x"], f["y"], f["w"], f["h"]]}
 
     if kind == "update_frame":
         fid = op.get("frame_id")
@@ -896,12 +1093,41 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
         for key in ("title", "subtitle", "color"):
             if op.get(key) is not None:
                 f[key] = str(op[key])
-        for key in ("x", "y", "w", "h"):
+        if op.get("with_items") and (op.get("x") is not None or op.get("y") is not None):
+            dx = (int(op["x"]) - int(f["x"])) if op.get("x") is not None else 0
+            dy = (int(op["y"]) - int(f["y"])) if op.get("y") is not None else 0
+            _move_frame_contents(board, f, dx, dy)
+        else:
+            for key in ("x", "y"):
+                if op.get(key) is not None:
+                    f[key] = int(op[key])
+        for key in ("w", "h"):
             if op.get(key) is not None:
                 f[key] = int(op[key])
         if op.get("bg_opacity") is not None:
             f["bg_opacity"] = max(0.0, min(1.0, float(op["bg_opacity"])))
-        return {"updated_frame": fid}
+        return {"updated_frame": fid, "rect": [f["x"], f["y"], f["w"], f["h"]]}
+
+    if kind == "layout_frames":
+        gap_x = int(op.get("gap_x") if op.get("gap_x") is not None else 180)
+        gap_y = int(op.get("gap_y") if op.get("gap_y") is not None else 220)
+        moved = _layout_frames_in_board(board, gap_x=gap_x, gap_y=gap_y, frame_ids=op.get("frame_ids"))
+        return {"layout_frames": len(moved), "moved": moved}
+
+    if kind == "clear_board":
+        counts = {
+            "frames": len(frames) if not op.get("keep_frames") else 0,
+            "items": len(items),
+            "notes": len(notes) if not op.get("keep_notes") else 0,
+            "arrows": len(arrows),
+        }
+        if not op.get("keep_frames"):
+            board["frames"] = []
+        board["items"] = []
+        if not op.get("keep_notes"):
+            board["notes"] = []
+        board["arrows"] = []
+        return {"cleared": counts}
 
     if kind == "set_grayscale_all":
         board["grayscale_all"] = bool(op.get("enabled", False))
@@ -914,19 +1140,40 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
         board["arrows"] = [a for a in arrows if a.get("from") != fid and a.get("to") != fid]
         return {"deleted_frame": fid}
 
+    if kind == "create_heading":
+        _ensure_new_id(board, op.get("id"), index)
+        n = {
+            "id": op.get("id") or f"head_{uuid.uuid4().hex[:6]}",
+            "kind": "heading",
+            "x": int(op.get("x") or 0),
+            "y": int(op.get("y") or 0),
+            "w": int(op.get("w") or 1600),
+            "h": int(op.get("h") or 64),
+            "color": str(op.get("color") or "#e2e8f0"),
+            "text": str(op.get("text") or ""),
+        }
+        notes.append(n)
+        return {"created_heading": n["id"]}
+
     if kind == "create_note":
         _ensure_new_id(board, op.get("id"), index)
+        nw = int(op.get("w") or 280)
+        txt = str(op.get("text") or "")
+        raw_h = op.get("h")
+        nh = _estimate_note_height(txt, nw) if str(raw_h).lower() == "auto" else int(raw_h or 170)
         n = {
             "id": op.get("id") or f"note_{uuid.uuid4().hex[:6]}",
             "x": int(op.get("x") or 0),
             "y": int(op.get("y") or 0),
-            "w": int(op.get("w") or 280),
-            "h": int(op.get("h") or 170),
+            "w": nw,
+            "h": nh,
             "color": str(op.get("color") or "#fef08a"),
-            "text": str(op.get("text") or ""),
+            "text": txt,
         }
+        if op.get("kind") == "heading":
+            n["kind"] = "heading"
         notes.append(n)
-        return {"created_note": n["id"]}
+        return {"created_note": n["id"], "h": nh}
 
     if kind == "update_note":
         nid = op.get("note_id")
@@ -936,9 +1183,16 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
         for key in ("text", "color"):
             if op.get(key) is not None:
                 n[key] = str(op[key])
-        for key in ("x", "y", "w", "h"):
+        for key in ("x", "y", "w"):
             if op.get(key) is not None:
                 n[key] = int(op[key])
+        if op.get("h") is not None:
+            n["h"] = _estimate_note_height(n.get("text") or "", n.get("w") or 280) if str(op["h"]).lower() == "auto" else int(op["h"])
+        if op.get("kind") is not None:
+            if op["kind"] == "heading":
+                n["kind"] = "heading"
+            else:
+                n.pop("kind", None)
         return {"updated_note": nid}
 
     if kind == "delete_note":
@@ -949,11 +1203,22 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
 
     if kind == "create_arrow":
         _ensure_new_id(board, op.get("id"), index)
+        style = str(op.get("style") or "curve").lower()
+        fside = str(op.get("from_side") or "auto").lower()
+        tside = str(op.get("to_side") or "auto").lower()
+        if style not in ("curve", "straight", "elbow"):
+            raise HTTPException(status_code=400, detail=f"Geçersiz ok stili: {style!r} (curve/straight/elbow)")
+        for s in (fside, tside):
+            if s not in ("auto", "top", "bottom", "left", "right"):
+                raise HTTPException(status_code=400, detail=f"Geçersiz ok kenarı: {s!r}")
         arr = {
             "id": op.get("id") or f"arr_{uuid.uuid4().hex[:6]}",
             "from": str(op.get("from") or ""),
             "to": str(op.get("to") or ""),
             "label": str(op.get("label") or ""),
+            "style": style,
+            "from_side": fside,
+            "to_side": tside,
         }
         frame_ids = {f["id"] for f in frames}
         bad = [e for e in (arr["from"], arr["to"]) if e not in frame_ids]
@@ -966,6 +1231,26 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
             raise HTTPException(status_code=400, detail="Ok bir çerçeveyi kendisine bağlayamaz.")
         arrows.append(arr)
         return {"created_arrow": arr["id"]}
+
+    if kind == "update_arrow":
+        aid = op.get("arrow_id")
+        arr = next((x for x in arrows if x["id"] == aid), None)
+        if not arr:
+            raise HTTPException(status_code=404, detail=f"Ok bulunamadı: {aid}")
+        if op.get("label") is not None:
+            arr["label"] = str(op["label"])
+        if op.get("style") is not None:
+            st = str(op["style"]).lower()
+            if st not in ("curve", "straight", "elbow"):
+                raise HTTPException(status_code=400, detail=f"Geçersiz ok stili: {st!r}")
+            arr["style"] = st
+        for k in ("from_side", "to_side"):
+            if op.get(k) is not None:
+                sv = str(op[k]).lower()
+                if sv not in ("auto", "top", "bottom", "left", "right"):
+                    raise HTTPException(status_code=400, detail=f"Geçersiz ok kenarı: {sv!r}")
+                arr[k] = sv
+        return {"updated_arrow": aid}
 
     if kind == "delete_arrow":
         aid = op.get("arrow_id")
@@ -999,8 +1284,15 @@ LAST_AGENT_ACTION: dict[str, Any] = {}   # last board change made through /actio
 # connection — every CLI command is a separate request — so "activity" is all there is to show.
 AGENTS: dict[str, dict[str, Any]] = {}
 # The one list of display names: the activity list and the "Otomatik kurulu" chips both use it.
-AGENT_NAMES = {"claude": "Claude", "gemini": "Gemini", "antigravity": "Antigravity", "codex": "Codex",
+AGENT_NAMES = {"claude": "Claude", "gemini": "Gemini", "antigravity": "Gemini", "codex": "Codex",
                "kiro": "Kiro", "cursor": "Cursor", "windsurf": "Windsurf", "agent": "Ajan"}
+
+
+def _norm_actor(actor: str) -> str:
+    a = (actor or "agent").strip().lower()[:40]
+    if a == "antigravity":
+        return "gemini"
+    return a or "agent"
 
 
 def _agents_file() -> Path:
@@ -1019,15 +1311,22 @@ def _load_registry() -> dict[str, dict]:
 
 
 def _agent_name(actor: str) -> str:
-    if actor in AGENT_NAMES:
-        return AGENT_NAMES[actor]
-    return _load_registry().get(actor, {}).get("name") or actor
+    norm = _norm_actor(actor)
+    if norm in AGENT_NAMES:
+        return AGENT_NAMES[norm]
+    return _load_registry().get(norm, {}).get("name") or norm
 
 
 def _load_agents() -> None:
     data = _read_json(_agents_file(), {})
     if isinstance(data, dict):
-        AGENTS.update({k: v for k, v in data.items() if isinstance(v, dict)})
+        for k, v in data.items():
+            if not isinstance(v, dict):
+                continue
+            nk = _norm_actor(k)
+            if nk in AGENTS and float(AGENTS[nk].get("t") or 0) > float(v.get("t") or 0):
+                continue
+            AGENTS[nk] = v
 
 
 def _save_agents() -> None:
@@ -1054,7 +1353,7 @@ def _active_lock(project_id: str) -> Optional[dict]:
 
 
 def _touch_agent(actor: str, **fields) -> None:
-    actor = (actor or "agent")[:40]
+    actor = _norm_actor(actor)
     first = actor not in AGENTS
     rec = AGENTS.setdefault(actor, {})
     rec.update(fields)
@@ -1078,7 +1377,7 @@ async def _track_cli(request, call_next):
     client = request.headers.get("x-refboard-client", "")
     if client.startswith("cli"):
         m = re.match(r"/api/projects/([^/]+)(/[^?]*)?", request.url.path)
-        actor = client.partition(":")[2] or "agent"
+        actor = _norm_actor(client.partition(":")[2] or "agent")
         # Locks are only between agents: the person (the app, or the CLI run as "user") is never locked out
         # and never locks an agent out.
         if m and actor != "user":
@@ -1350,6 +1649,29 @@ class AgentActionsRequest(BaseModel):
     actor: str = "agent"
     summary: str = ""
     actions: list[Any]
+    dry_run: bool = False
+
+
+class SectionSheetRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sections: list[dict[str, Any]]
+    cell: int = 220
+    meta: bool = True
+    cols: int = 5
+
+
+class ExportBriefRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    frame_id: str
+    out_dir: str = ""
+
+
+class PaletteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    frame_id: Optional[str] = None
+    count: int = 6
+    place: bool = False
+    actor: str = "agent"
 
 
 class CreateBackupRequest(BaseModel):
@@ -1475,6 +1797,7 @@ def api_list_assets(
     q: str = Query(default=""),
     tag: str = Query(default=""),
     board: str = Query(default=""),
+    collection: str = Query(default=""),
 ):
     assets = load_assets()
     ql = q.strip().lower()
@@ -1484,6 +1807,7 @@ def api_list_assets(
             if ql in (a.get("title") or "").lower()
             or ql in (a.get("description") or "").lower()
             or ql in (a.get("board_source") or "").lower()
+            or ql in (a.get("collection") or "").lower()
             or any(ql in t.lower() for t in (a.get("tags") or []))
         ]
     if tag:
@@ -1492,15 +1816,21 @@ def api_list_assets(
     if board:
         bl = board.strip().lower()
         assets = [a for a in assets if (a.get("board_source") or "").lower() == bl]
+    if collection:
+        cl = collection.strip().lower()
+        assets = [a for a in assets if (a.get("collection") or "").lower() == cl]
 
     all_assets = load_assets()
     all_boards = sorted({a["board_source"] for a in all_assets if a.get("board_source")})
+    all_collections = sorted({a["collection"] for a in all_assets if a.get("collection")})
     all_tags = sorted({t for a in all_assets for t in (a.get("tags") or []) if t})
     return {
         "assets": assets,
         "total": len(all_assets),
         "boards": all_boards,
+        "collections": all_collections,
         "tags": all_tags,
+        "assets_rev": ASSETS_REV,
     }
 
 
@@ -1508,11 +1838,21 @@ def api_list_assets(
 def api_upload_assets(
     files: list[UploadFile] = File(...),
     tags: str = Form(default=""),
+    collection: str = Form(default=""),
+    collections_json: str = Form(default=""),
 ):
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
+    per_file_cols: list[str] = []
+    if collections_json.strip():
+        try:
+            parsed = json.loads(collections_json)
+            if isinstance(parsed, list):
+                per_file_cols = [str(x or "").strip() for x in parsed]
+        except Exception:
+            pass
     results = []
     errors = []
-    for f in files:
+    for idx, f in enumerate(files):
         try:
             raw = f.file.read()
             if not raw:
@@ -1520,9 +1860,11 @@ def api_upload_assets(
             ext_hint = Path(f.filename or "image.png").suffix or ".png"
             info = save_image_bytes(raw, ASSETS_DIR, THUMBS_DIR, ext_hint=ext_hint)
             title = Path(f.filename or "Görsel").stem
+            col = per_file_cols[idx] if idx < len(per_file_cols) and per_file_cols[idx] else collection.strip()
             asset, is_new = register_or_get_asset(
                 info,
                 title=title,
+                collection=col,
                 tags=tag_list + ["yerel"],
             )
             results.append({"asset": asset, "is_new": is_new})
@@ -1531,7 +1873,7 @@ def api_upload_assets(
 
     if not results and errors:
         raise HTTPException(status_code=400, detail=f"Görsel yüklenemedi: {errors[0]['error']}")
-    return {"uploaded": results, "errors": errors}
+    return {"uploaded": results, "errors": errors, "assets_rev": ASSETS_REV}
 
 
 @app.post("/api/assets/import-url")
@@ -1561,7 +1903,7 @@ def api_import_url(req: ImportUrlRequest):
                 pin_id=pin["pin_id"],
                 tags=tags,
             )
-            return {"kind": "pin", "asset": asset, "is_new": is_new}
+            return {"kind": "pin", "asset": asset, "is_new": is_new, "assets_rev": ASSETS_REV}
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Pin indirilemedi: {e}")
 
@@ -1575,7 +1917,7 @@ def api_import_url(req: ImportUrlRequest):
                 source_url=norm_url,
                 tags=list(req.tags) + ["web"],
             )
-            return {"kind": "image", "asset": asset, "is_new": is_new}
+            return {"kind": "image", "asset": asset, "is_new": is_new, "assets_rev": ASSETS_REV}
         except Exception as e:
             raise HTTPException(status_code=400, detail=f"Görsel indirilemedi: {e}")
 
@@ -1699,6 +2041,7 @@ def _start_board_import_job(
                         source_url=pin_rec["source_url"],
                         pin_id=pin_rec["pin_id"],
                         board_source=board_name,
+                        collection="" if query else board_name,
                         tags=tags,
                     )
                     return pin_rec["pin_id"], asset, is_new
@@ -1813,7 +2156,7 @@ def api_update_asset(asset_id: str, req: UpdateAssetRequest):
                 if req.tags is not None:
                     a["tags"] = [t.strip() for t in req.tags if t.strip()]
                 save_assets(assets)
-                return {"asset": a}
+                return {"asset": a, "assets_rev": ASSETS_REV}
     raise HTTPException(status_code=404, detail="Görsel bulunamadı.")
 
 
@@ -1857,7 +2200,7 @@ def api_delete_asset(
                             p.unlink()
                     except Exception:
                         pass
-    return {"deleted": asset_id}
+    return {"deleted": asset_id, "assets_rev": ASSETS_REV}
 
 
 # --- Project, Board, History, Backup & Agent Action Endpoints ---
@@ -1869,25 +2212,95 @@ def api_list_projects():
     for p in projects:
         bp = get_board_path(p["id"])
         b = _read_json(bp, {})
+        items = b.get("items") or []
         enriched.append({
             **p,
-            "item_count": len(b.get("items") or []),
+            "item_count": len(items),
             "frame_count": len(b.get("frames") or []),
+            "asset_ids": sorted({it["asset_id"] for it in items if it.get("asset_id")}),
         })
     last = _read_json(UI_STATE_FILE, {}).get("last_project_id")
-    return {"projects": enriched, "last_project_id": last}
+    return {"projects": enriched, "last_project_id": last, "projects_rev": PROJECTS_REV}
 
 
 @app.get("/api/assets/sheet")
-def api_asset_sheet(ids: str = Query(...), cell: int = Query(default=200, ge=80, le=400)):
+def api_asset_sheet(
+    ids: str = Query(...),
+    cell: int = Query(default=200, ge=80, le=400),
+    meta: bool = Query(default=False),
+    cols: Optional[int] = Query(default=None, ge=1, le=12),
+):
     """Contact sheet PNG of the given asset ids (comma separated), each labelled with its id."""
     want = [s.strip() for s in ids.split(",") if s.strip()][:60]
     by_id = {a["id"]: a for a in load_assets()}
     missing = [i for i in want if i not in by_id]
     if missing:
         raise HTTPException(status_code=404, detail=f"Bulunamadı: {', '.join(missing)}")
-    png = render_contact_sheet([by_id[i] for i in want], ASSETS_DIR, cell=cell)
+    png = render_contact_sheet([by_id[i] for i in want], ASSETS_DIR, cell=cell, meta=meta, cols=cols)
     return Response(content=png, media_type="image/png")
+
+
+@app.post("/api/assets/sheet")
+def api_asset_sheet_sections(req: SectionSheetRequest):
+    """Combined contact sheet with titled sections (used by multi-query pin-search)."""
+    by_id = {a["id"]: a for a in load_assets()}
+    sections = []
+    for sec in req.sections:
+        title = str(sec.get("title") or "Görseller")
+        items = [by_id[i] for i in (sec.get("ids") or []) if i in by_id]
+        if items:
+            sections.append((title, items))
+    if not sections:
+        raise HTTPException(status_code=400, detail="Sheet için geçerli görsel bulunamadı.")
+    png = render_sectioned_contact_sheet(sections, ASSETS_DIR, cell=max(80, min(400, req.cell)), meta=req.meta, cols=max(1, min(10, req.cols)))
+    return Response(content=png, media_type="image/png")
+
+
+@app.get("/api/assets/dupes")
+def api_asset_dupes(threshold: int = Query(default=8, ge=0, le=20)):
+    """Finds near-duplicate assets in the library using 64-bit dHash Hamming distance."""
+    assets = load_assets()
+    hashes: list[tuple[dict, int]] = []
+    for a in assets:
+        fn = a.get("thumb_filename") or a.get("filename") or ""
+        p = (THUMBS_DIR / a["thumb_filename"]) if a.get("thumb_filename") and (THUMBS_DIR / a["thumb_filename"]).exists() else (ASSETS_DIR / a["filename"])
+        key = f"{a['id']}:{fn}"
+        hv = DHASH_CACHE.get(key)
+        if hv is None and p.exists():
+            hv = compute_dhash(p)
+            if hv is not None:
+                DHASH_CACHE[key] = hv
+        if hv is not None:
+            hashes.append((a, hv))
+
+    n = len(hashes)
+    parent = list(range(n))
+
+    def find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(n):
+        hi = hashes[i][1]
+        for j in range(i + 1, n):
+            if (hi ^ hashes[j][1]).bit_count() <= threshold:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+    buckets: dict[int, list[dict]] = {}
+    for i, (a, _) in enumerate(hashes):
+        buckets.setdefault(find(i), []).append(a)
+    groups = [
+        [
+            {"id": a["id"], "title": a.get("title", ""), "width": a.get("width"), "height": a.get("height"), "collection": a.get("collection", "")}
+            for a in grp
+        ]
+        for grp in buckets.values() if len(grp) > 1
+    ]
+    return {"threshold": threshold, "groups": groups, "group_count": len(groups)}
 
 
 # --- Live selection (what the user has selected in the app right now) ---
@@ -1996,6 +2409,7 @@ def api_changes(
     steps: Optional[int] = Query(default=None, ge=1, le=80),
 ):
     """What changed since `actor`'s last history step (default), or over the last N steps."""
+    actor = _norm_actor(actor)
     hist = _load_history(project_id)
     entries = hist.get("entries") or []
     if not entries:
@@ -2004,7 +2418,7 @@ def api_changes(
     if steps:
         base, since = max(0, idx - steps), f"son {steps} adım"
     else:
-        mine = [i for i in range(idx + 1) if entries[i].get("actor") == actor]
+        mine = [i for i in range(idx + 1) if _norm_actor(entries[i].get("actor") or "") == actor]
         if mine:
             base, since = mine[-1], f"'{actor}' son işleminden (#{mine[-1]}) beri"
         else:
@@ -2098,7 +2512,7 @@ def api_create_project(req: CreateProjectRequest):
         else:
             board = _blank_board()
         _record_board_commit(slug, board, actor="user", action="create_project", summary=f"Proje oluşturuldu: {name}")
-        return {"project": proj, "board": board}
+        return {"project": proj, "board": board, "projects_rev": PROJECTS_REV}
 
 
 @app.patch("/api/projects/{project_id}")
@@ -2113,7 +2527,7 @@ def api_update_project(project_id: str, req: UpdateProjectRequest):
                     p["description"] = req.description.strip()
                 p["updated_at"] = _now_iso()
                 save_projects(projects)
-                return {"project": p}
+                return {"project": p, "projects_rev": PROJECTS_REV}
     raise HTTPException(status_code=404, detail="Proje bulunamadı.")
 
 
@@ -2130,7 +2544,193 @@ def api_delete_project(project_id: str):
         pdir = _safe_project_dir(project_id)
         if pdir.exists():
             shutil.rmtree(pdir, ignore_errors=True)
-    return {"deleted": project_id}
+    return {"deleted": project_id, "projects_rev": PROJECTS_REV}
+
+
+class ImportLocalProjectRequest(BaseModel):
+    path: str
+    preview: bool = False
+
+
+def _import_project_file_map(file_map: dict[str, bytes], preview: bool = False) -> dict:
+    manifest_key = next((k for k in file_map if k == "refboard.json"), None)
+    if not manifest_key:
+        manifest_key = next((k for k in sorted(file_map) if k.endswith("/refboard.json") and k.count("/") == 1), None)
+    if not manifest_key:
+        raise HTTPException(status_code=400, detail="Seçilen dosya/klasör geçerli bir RefBoard projesi değil (refboard.json bulunamadı).")
+
+    prefix = manifest_key[:-len("refboard.json")]
+    try:
+        manifest = json.loads(file_map[manifest_key].decode("utf-8-sig"))
+    except Exception:
+        raise HTTPException(status_code=400, detail="refboard.json okunamadı.")
+    if manifest.get("format") != "refboard-project" or not isinstance(manifest.get("board"), dict):
+        raise HTTPException(status_code=400, detail="Bu dosya/klasör geçerli bir RefBoard proje paketi değil.")
+
+    proj_meta = manifest.get("project") or {}
+    orig_name = str(proj_meta.get("name") or "İçe Aktarılan Proje").strip() or "İçe Aktarılan Proje"
+    orig_desc = str(proj_meta.get("description") or "").strip()
+    board_in = copy.deepcopy(manifest["board"])
+    assets_meta = manifest.get("assets") or {}
+
+    if preview:
+        return {
+            "ok": True,
+            "project_name": orig_name,
+            "description": orig_desc,
+            "frame_count": len(board_in.get("frames") or []),
+            "item_count": len(board_in.get("items") or []),
+            "note_count": len(board_in.get("notes") or []),
+            "asset_count": len(assets_meta),
+        }
+
+    def find_file_bytes(rel: str) -> Optional[bytes]:
+        r = str(rel or "").replace("\\", "/").lstrip("./")
+        for cand in (prefix + r, r):
+            if cand in file_map:
+                return file_map[cand]
+        tail = "/" + r
+        for k, v in file_map.items():
+            if k.endswith(tail):
+                return v
+        return None
+
+    id_map: dict[str, str] = {}
+    added_assets = 0
+    reused_assets = 0
+    with DATA_LOCK:
+        for old_aid, meta in assets_meta.items():
+            if not isinstance(meta, dict):
+                continue
+            raw_img = find_file_bytes(meta.get("file") or "")
+            if not raw_img:
+                continue
+            try:
+                ext = Path(str(meta.get("file") or "img.jpg")).suffix or ".jpg"
+                info = save_image_bytes(raw_img, ASSETS_DIR, THUMBS_DIR, ext_hint=ext)
+                asset, is_new = register_or_get_asset(
+                    info,
+                    title=meta.get("title") or "",
+                    description=meta.get("description") or "",
+                    source_url=meta.get("source_url") or "",
+                    pin_id=meta.get("pin_id") or "",
+                    board_source=meta.get("board_source") or "",
+                    collection=meta.get("collection") or "",
+                    tags=meta.get("tags") or [],
+                )
+                id_map[old_aid] = asset["id"]
+                if is_new:
+                    added_assets += 1
+                else:
+                    reused_assets += 1
+            except Exception:
+                continue
+
+        new_items = []
+        for it in board_in.get("items") or []:
+            nid = id_map.get(it.get("asset_id"))
+            if nid:
+                it["asset_id"] = nid
+                new_items.append(it)
+        board_in["items"] = new_items
+
+        projects = load_projects()
+        existing_names = {p["name"].strip().lower() for p in projects}
+        final_name = orig_name
+        ni = 2
+        while final_name.lower() in existing_names:
+            final_name = f"{orig_name} ({ni})"
+            ni += 1
+
+        base_slug = _slugify(final_name)
+        slug = base_slug
+        existing_ids = {p["id"] for p in projects}
+        si = 2
+        while slug in existing_ids:
+            slug = f"{base_slug}-{si}"
+            si += 1
+
+        proj = {
+            "id": slug,
+            "name": final_name,
+            "description": orig_desc,
+            "created_at": _now_iso(),
+            "updated_at": _now_iso(),
+        }
+        projects.append(proj)
+        save_projects(projects)
+        _record_board_commit(slug, board_in, actor="user", action="import_project", summary=f"Proje paketi içe aktarıldı: {final_name}")
+        return {
+            "project": proj,
+            "board": board_in,
+            "added_assets": added_assets,
+            "reused_assets": reused_assets,
+            "projects_rev": PROJECTS_REV,
+            "assets_rev": ASSETS_REV,
+        }
+
+
+@app.post("/api/projects/import-local")
+def api_import_local_project(req: ImportLocalProjectRequest):
+    """Imports a project from a local .zip/.refboard file or folder containing refboard.json."""
+    p = Path(req.path.strip())
+    if not p.exists():
+        raise HTTPException(status_code=400, detail="Seçilen dosya veya klasör bulunamadı.")
+    file_map: dict[str, bytes] = {}
+    if p.is_file():
+        if p.name.lower() == "refboard.json":
+            p = p.parent
+        else:
+            try:
+                with zipfile.ZipFile(p, "r") as zf:
+                    for zi in zf.infolist():
+                        if not zi.is_dir():
+                            file_map[zi.filename.replace("\\", "/").lstrip("./")] = zf.read(zi.filename)
+            except zipfile.BadZipFile:
+                raise HTTPException(status_code=400, detail="Seçilen dosya geçerli bir RefBoard proje paketi (.zip) değil.")
+            return _import_project_file_map(file_map, preview=req.preview)
+    if p.is_dir():
+        if not (p / "refboard.json").exists():
+            raise HTTPException(status_code=400, detail="Seçilen klasör geçerli bir RefBoard projesi değil (refboard.json bulunamadı).")
+        for fp in p.rglob("*"):
+            if fp.is_file():
+                file_map[fp.relative_to(p).as_posix()] = fp.read_bytes()
+        return _import_project_file_map(file_map, preview=req.preview)
+    raise HTTPException(status_code=400, detail="Geçersiz dosya veya klasör.")
+
+
+@app.post("/api/projects/import")
+async def api_import_project_package(
+    file: Optional[UploadFile] = File(default=None),
+    files: Optional[list[UploadFile]] = File(default=None),
+    paths: str = Form(default="[]"),
+    preview: bool = Query(default=False),
+):
+    """Imports a portable .zip/.refboard project package or folder containing refboard.json."""
+    file_map: dict[str, bytes] = {}
+    if file is not None:
+        raw_zip = await file.read()
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_zip), "r") as zf:
+                for zi in zf.infolist():
+                    if not zi.is_dir():
+                        norm_p = zi.filename.replace("\\", "/").lstrip("./")
+                        file_map[norm_p] = zf.read(zi.filename)
+        except zipfile.BadZipFile:
+            raise HTTPException(status_code=400, detail="Geçersiz proje paketi (.zip / .refboard).")
+    elif files:
+        try:
+            rel_paths = json.loads(paths or "[]")
+        except Exception:
+            rel_paths = []
+        for idx, uf in enumerate(files):
+            rp = str(rel_paths[idx] if idx < len(rel_paths) else (uf.filename or "")).replace("\\", "/").lstrip("./")
+            if rp:
+                file_map[rp] = await uf.read()
+    else:
+        raise HTTPException(status_code=400, detail="Bir proje paketi (.zip) veya refboard.json içeren klasör seçin.")
+
+    return _import_project_file_map(file_map, preview=preview)
 
 
 @app.get("/api/projects/{project_id}/board")
@@ -2147,7 +2747,12 @@ def api_get_board_rev(project_id: str):
     bp = get_board_path(project_id)
     if not bp.exists():
         raise HTTPException(status_code=404, detail="Proje panosu bulunamadı.")
-    return {"rev": _board_rev(_read_json(bp, {})), "agent": _agent_now(project_id)}
+    return {
+        "rev": _board_rev(_read_json(bp, {})),
+        "projects_rev": PROJECTS_REV,
+        "assets_rev": ASSETS_REV,
+        "agent": _agent_now(project_id),
+    }
 
 
 AGENT_BANNER_GRACE_S = 4
@@ -2212,9 +2817,12 @@ def api_agent_actions(project_id: str, req: AgentActionsRequest):
         raise HTTPException(status_code=400, detail="İşlem listesi boş ('actions': [...] bekleniyor).")
     # Validate the whole batch up front so a typo in op #9 fails before anything runs.
     ops = [_validate_op(raw, i) for i, raw in enumerate(raw_ops)]
+    actor = _norm_actor(req.actor)
     warnings: list[str] = []
     with DATA_LOCK:
         board = _read_json(bp, _blank_board())
+        if req.dry_run:
+            board = copy.deepcopy(board)
         assets_by_id = {a["id"]: a for a in load_assets()}
         lint_before = set(lint_board(board, assets_by_id))
         results = []
@@ -2229,10 +2837,12 @@ def api_agent_actions(project_id: str, req: AgentActionsRequest):
                 )
         # Only report problems this batch introduced, not pre-existing ones.
         warnings += [w for w in lint_board(board, assets_by_id) if w not in lint_before]
-        summary = req.summary.strip() or f"{req.actor}: {len(raw_ops)} işlem"
-        rev = _record_board_commit(project_id, board, actor=req.actor, action="agent_actions", summary=summary)
-        LAST_AGENT_ACTION.update({"ts": _now_iso(), "project_id": project_id, "actor": req.actor, "summary": summary})
-        _touch_agent(req.actor, last_change={"ts": _now_iso(), "project_id": project_id, "summary": summary})
+        if req.dry_run:
+            return {"ok": True, "dry_run": True, "results": results, "warnings": warnings, "rev": _board_rev(board)}
+        summary = req.summary.strip() or f"{actor}: {len(raw_ops)} işlem"
+        rev = _record_board_commit(project_id, board, actor=actor, action="agent_actions", summary=summary)
+        LAST_AGENT_ACTION.update({"ts": _now_iso(), "project_id": project_id, "actor": actor, "summary": summary})
+        _touch_agent(actor, last_change={"ts": _now_iso(), "project_id": project_id, "summary": summary})
     return {"ok": True, "results": results, "warnings": warnings, "rev": rev, "board": board}
 
 
@@ -2328,20 +2938,21 @@ def api_create_backup(project_id: str, req: CreateBackupRequest):
     ts_slug = datetime.now().strftime("%Y%m%d_%H%M%S")
     label_slug = _slugify(req.label) if req.label.strip() else "yedek"
     bid = f"{ts_slug}_{label_slug}"
+    actor = _norm_actor(req.actor) if req.actor != "user" else "user"
     payload = {
         "id": bid,
         "label": req.label.strip() or f"Yedek ({datetime.now().strftime('%d.%m %H:%M')})",
         "ts": _now_iso(),
-        "actor": req.actor,
+        "actor": actor,
         "board": board,
     }
     _atomic_write_json(bdir / f"{bid}.json", payload)
     # Agents may back up often; keep only their newest MAX_AGENT_BACKUPS. User backups are never pruned.
-    if req.actor != "user":
+    if actor != "user":
         agent_files = [fp for fp in sorted(bdir.glob("*.json")) if (_read_json(fp, {}).get("actor") or "user") != "user"]
         for fp in agent_files[:-MAX_AGENT_BACKUPS]:
             fp.unlink(missing_ok=True)
-    return {"backup": {"id": bid, "label": payload["label"], "ts": payload["ts"], "actor": req.actor}, "reused": False}
+    return {"backup": {"id": bid, "label": payload["label"], "ts": payload["ts"], "actor": actor}, "reused": False}
 
 
 @app.post("/api/projects/{project_id}/backups/{backup_id}/restore")
@@ -2395,7 +3006,10 @@ def api_export_png(
         if ids == ["sel"]:
             ids = (SELECTIONS.get(project_id) or {}).get("ids") or []
             if not ids:
-                raise HTTPException(status_code=400, detail="Uygulamada seçili bir şey yok.")
+                raise HTTPException(
+                    status_code=400,
+                    detail="Uygulamada seçili bir şey yok. Kullanıcının son değişikliklerini görmek için 'changes -p <id> --view' komutunu kullan.",
+                )
         idx = _entity_index(_board_snapshot(board))
         missing = [i for i in ids if i not in idx or idx[i][0] == "arrows"]
         if missing:
@@ -2429,8 +3043,94 @@ def api_export_folders(project_id: str, req: ExportFoldersRequest = ExportFolder
     board = _read_json(bp, _blank_board())
     assets_by_id = {a["id"]: a for a in load_assets()}
     dest_root = Path(req.target_dir.strip()) if req.target_dir.strip() else EXPORTS_DIR
-    result = export_project_folders(proj["name"], board, assets_by_id, ASSETS_DIR, dest_root)
+    result = export_project_folders(proj["name"], board, assets_by_id, ASSETS_DIR, dest_root, project_description=proj.get("description", ""))
     return result
+
+
+@app.get("/api/projects/{project_id}/export/zip")
+def api_export_zip(project_id: str):
+    """Exports the project as a portable .refboard.zip archive (images + README + refboard.json)."""
+    bp = get_board_path(project_id)
+    if not bp.exists():
+        raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+    projects = load_projects()
+    proj = next((p for p in projects if p["id"] == project_id), {"name": project_id, "description": ""})
+    board = _read_json(bp, _blank_board())
+    assets_by_id = {a["id"]: a for a in load_assets()}
+    zbytes = build_project_zip_bytes(proj["name"], proj.get("description", ""), board, assets_by_id, ASSETS_DIR)
+    slug = _slugify(proj["name"])
+    return Response(
+        content=zbytes,
+        media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{slug}.refboard.zip"'},
+    )
+
+
+@app.post("/api/projects/{project_id}/export/brief")
+def api_export_brief(project_id: str, req: ExportBriefRequest):
+    """Exports a self-contained single-frame agent brief (frame.png, brief.md, palette, full-res images)."""
+    bp = get_board_path(project_id)
+    if not bp.exists():
+        raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+    projects = load_projects()
+    proj = next((p for p in projects if p["id"] == project_id), {"name": project_id})
+    board = _read_json(bp, _blank_board())
+    assets_by_id = {a["id"]: a for a in load_assets()}
+    out_dir = Path(req.out_dir.strip()) if req.out_dir.strip() else (EXPORTS_DIR / _slugify(proj["name"]) / f"brief_{_slugify(req.frame_id)}")
+    try:
+        return export_frame_brief(proj["name"], board, req.frame_id, assets_by_id, ASSETS_DIR, out_dir)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/projects/{project_id}/palette")
+def api_project_palette(project_id: str, req: PaletteRequest = PaletteRequest()):
+    """Extracts dominant hex palette for a frame (or whole board) and optionally places a swatch card."""
+    bp = get_board_path(project_id)
+    if not bp.exists():
+        raise HTTPException(status_code=404, detail="Proje panosu bulunamadı.")
+    board = _read_json(bp, _blank_board())
+    assets_by_id = {a["id"]: a for a in load_assets()}
+    frames = board.get("frames") or []
+    items = board.get("items") or []
+    target_frame = None
+    if req.frame_id:
+        target_frame = next((f for f in frames if f["id"] == req.frame_id), None)
+        if not target_frame:
+            raise HTTPException(status_code=404, detail=f"Çerçeve bulunamadı: {req.frame_id}")
+        items = [it for it in items if item_in_frame(it, target_frame)]
+    used_assets = [assets_by_id[it["asset_id"]] for it in items if it.get("asset_id") in assets_by_id]
+    if not used_assets:
+        raise HTTPException(status_code=400, detail="Palet çıkarmak için görsel bulunamadı.")
+    colors = extract_palette_from_assets(used_assets, ASSETS_DIR, count=max(2, min(10, req.count)))
+    res: dict[str, Any] = {"colors": colors, "frame_id": req.frame_id}
+    if req.place and colors:
+        title = f"{target_frame['title']} — Palet" if target_frame else "Pano Renk Paleti"
+        png = render_palette_strip_png(colors, title=title)
+        info = save_image_bytes(png, ASSETS_DIR, THUMBS_DIR, ext_hint=".png")
+        asset, _ = register_or_get_asset(info, title=title, collection="Palet", tags=["palet"])
+        with DATA_LOCK:
+            board = _read_json(bp, _blank_board())
+            px = int(target_frame["x"]) if target_frame else 0
+            py = int(target_frame["y"] + target_frame["h"] + 24) if target_frame else 0
+            pw = min(720, max(420, int(target_frame["w"]))) if target_frame else 640
+            ph = int(round(pw * (info["height"] / max(1, info["width"]))))
+            item = {
+                "id": f"itm_{uuid.uuid4().hex[:8]}",
+                "asset_id": asset["id"],
+                "x": px, "y": py, "w": pw, "h": ph,
+                "z": max((int(x.get("z") or 0) for x in board.get("items") or []), default=0) + 1,
+                "is_primary": False, "grayscale": False, "flip_x": False, "opacity": 1.0,
+                "note": " ".join(c["hex"] for c in colors),
+            }
+            board.setdefault("items", []).append(item)
+            actor = _norm_actor(req.actor)
+            rev = _record_board_commit(project_id, board, actor=actor, action="palette", summary=f"Renk paleti eklendi ({len(colors)} renk)")
+            res["placed_item"] = item
+            res["asset_id"] = asset["id"]
+            res["rev"] = rev
+            res["assets_rev"] = ASSETS_REV
+    return res
 
 
 @app.get("/api/projects/{project_id}/export/bundle")
@@ -2494,6 +3194,18 @@ def api_export_bundle(project_id: str):
 
     files.append({"path": "README.md", "text": "\n".join(summary) + "\n"})
     files.append({"path": "tam_pano.png", "url": f"/api/projects/{project_id}/export/png"})
+    # Include portable refboard.json manifest
+    asset_rel_paths = {}
+    for fobj in files:
+        p = fobj["path"]
+        if "/" in p and not p.endswith(("README.md", "frame_collage.png")) and fobj.get("url", "").startswith("/assets/"):
+            for aid, a in assets_by_id.items():
+                if a.get("url") == fobj["url"] and aid not in asset_rel_paths:
+                    asset_rel_paths[aid] = p
+                    break
+    from exporter import _build_portable_manifest
+    manifest = _build_portable_manifest(proj["name"], proj.get("description", ""), board, assets_by_id, asset_rel_paths)
+    files.append({"path": "refboard.json", "text": json.dumps(manifest, ensure_ascii=False, indent=2)})
     return {"root_folder": root_folder, "files": files}
 
 

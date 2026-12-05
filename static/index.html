@@ -4,6 +4,18 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta id="themeColorMeta" name="theme-color" content="#0a0b0f" />
+  <script>
+    (function () {
+      try {
+        var saved = localStorage.getItem("refboard_theme");
+        var t = saved === "light" || saved === "dark" ? saved
+          : (window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark");
+        document.documentElement.setAttribute("data-theme", t);
+        var m = document.getElementById("themeColorMeta");
+        if (m) m.setAttribute("content", t === "dark" ? "#0a0b0f" : "#eeebe3");
+      } catch (e) {}
+    })();
+  </script>
   <title>RefBoard</title>
   <link rel="icon" type="image/x-icon" href="/favicon.ico" />
   <link rel="manifest" href="/static/manifest.json" />
@@ -67,11 +79,17 @@
         <div id="projectPopover" class="popover-panel hidden">
           <div class="popover-head">
             <span class="popover-label">Projeler</span>
-            <button id="btnNewProject" class="icon-btn-sm btn-blue" type="button" aria-label="Yeni Proje" style="color:#fff">
+            <button id="btnNewProject" class="icon-btn-sm btn-blue" type="button" aria-label="Yeni Proje" title="Yeni Proje" style="color:#fff">
               <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
             </button>
           </div>
           <div id="projectList" class="popover-list"></div>
+          <div class="popover-sep"></div>
+          <button id="btnImportProjectMenu" class="popover-item" type="button">
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+            Dosyadan / Klasörden Aç…
+          </button>
+          <input id="projectZipInput" type="file" accept=".zip,.refboard" hidden />
         </div>
       </div>
 
@@ -262,7 +280,7 @@
         </button>
       </div>
       <div class="modal-body">
-        <p class="muted">Pinterest pano linki, tekil pin (<code>pin.it</code> dahil), görsel URL'si yapıştır veya bilgisayardan dosya seç.</p>
+        <p class="muted">Pinterest pano linki, tekil pin, görsel URL'si yapıştır veya bilgisayardan dosya ya da klasör seç.</p>
         <div class="field">
           <label>Bağlantı (URL)</label>
           <input id="importUrlInput" type="text" class="input-ctrl" placeholder="https://tr.pinterest.com/kullanici/pano/" />
@@ -270,11 +288,17 @@
         </div>
         <div class="field">
           <label>Bilgisayardan Yükle</label>
-          <label class="file-pick-box">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
-            <span>Dosyalardan Görsel Seç…</span>
-            <input id="fileUploadInput" type="file" accept="image/*" multiple hidden />
-          </label>
+          <div class="import-pick-row">
+            <label class="file-pick-box" style="flex:1">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>
+              <span>Klasör veya Görsel Seç…</span>
+              <input id="fileUploadInput" type="file" accept="image/*" multiple hidden />
+            </label>
+            <label class="pill-btn pill-outline" style="cursor:pointer;white-space:nowrap" title="Bir klasördeki tüm görselleri kategori olarak ekle">
+              Klasör…
+              <input id="folderUploadInput" type="file" webkitdirectory multiple hidden />
+            </label>
+          </div>
         </div>
         <div id="importProgressWrap" class="progress-wrap hidden">
           <div class="progress-bar-bg"><div id="importProgressFill" class="progress-bar-fill" style="width: 0%"></div></div>
@@ -320,14 +344,14 @@
 
         <div class="export-section-card">
           <div class="export-sec-head">
-            <span class="export-sec-title">Klasör Paketi Olarak Dışa Aktar</span>
-            <span class="export-sec-sub">Her çerçeve için ayrı klasör, not dosyası ve transparan kolaj oluşturur</span>
+            <span class="export-sec-title">Proje / Klasör Paketi Olarak Dışa Aktar</span>
+            <span class="export-sec-sub">Her çerçeve için klasör, notlar, kolaj ve taşınabilir refboard.json proje paketi oluşturur</span>
           </div>
           <div class="path-picker-row">
             <input id="exportDirInput" type="text" class="input-ctrl" placeholder="Hedef klasör yolu…" />
             <button id="btnBrowseExportDir" class="pill-btn pill-outline" type="button">Klasör Seç…</button>
           </div>
-          <button id="btnConfirmExportFolders" class="pill-btn pill-blue" style="width:100%;justify-content:center" type="button">Klasörlere Dışa Aktar</button>
+          <button id="btnConfirmExportFolders" class="pill-btn pill-blue" style="width:100%;justify-content:center" type="button">Dışa Aktar</button>
         </div>
       </div>
     </div>
@@ -427,12 +451,8 @@
           <img src="/favicon.ico" alt="" class="about-logo" />
           <div class="about-head-text">
             <div class="about-name">RefBoard <span id="aboutVersion" class="about-version"></span></div>
-            <div class="about-update">
-              <span id="aboutUpdateDot" class="agent-dot"></span>
-              <span id="aboutUpdateText" class="about-update-text"></span>
-            </div>
           </div>
-          <button id="btnAboutUpdate" class="pill-btn pill-outline about-btn" type="button">Güncellemeleri denetle</button>
+          <button id="btnAboutUpdate" class="pill-btn pill-outline about-btn" type="button">Denetleniyor…</button>
         </div>
         <div class="about-facts">
           <div class="about-fact">

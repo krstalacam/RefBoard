@@ -23,66 +23,59 @@ RefBoard then installs and updates its skill there. Claude Code, Gemini CLI, Cod
 
 ## New board (aim: ≤ 5 tool calls)
 1. `& $PY $CLI project-create "Ad"` (empty board) — or pick an id from `projects`.
-2. Get images; each command prints the new `ast_…` ids **and a sheet PNG path** — open that one image to
-   see all of them (labelled with ids) and sort by what they actually show, not by title:
-   - Pinterest search: `pin-search "japanese zen garden" -n 12 [--random] [--offset 10]`
-   - Pinterest board: `pin-board <url> [-n 10] [--random] [--offset 20] [--section "Ad"]` (no `-n` = all; `pin-sections <url>`)
-   - Single pins: `pin <pin_url|pin.it|i.pinimg.com…>`
-   - Anything else: download it yourself, then `import-file <paths…>`. Never invent URLs.
-   - Already in the library: `assets --unused -p <id> --limit 24` (also prints a sheet).
-3. One `batch` (atomic — any error saves nothing and names the op #). End each frame with
-   `pack_frame` + `"fit":true` so images fill the frame and the frame hugs them.
-4. Read any `UYARI:` lines (overlaps, covered titles, overflow) and fix them in the next batch.
-5. `snapshot -p <id>` → open the printed PNG once (ids drawn on it; also prints lint).
+2. Get images; each command prints `ast_…` ids **and a sheet PNG path** — open that image to sort by visual content:
+   - Pinterest search (supports multiple queries in 1 call): `pin-search "zen garden" "moss stone" -n 10 [--random] [--offset 10]`
+   - Pinterest board: `pin-board <url> [-n 10] [--random] [--offset 20] [--section "Ad"] [--sheet|--no-sheet]`
+   - Single pins: `pin <pin_url|pin.it|i.pinimg.com…>`; local images: `import-file <paths…>`
+   - Library browse: `assets --all --sheet-size 25` (paginated 5×5 sheets with ratio & palette), `--unused`, `--used`, `--dupes`
+3. One `batch` (atomic; `--dry-run` checks schema + lint without saving). End each frame with `pack_frame` + `"fit":true` (automatically reflows overlapping frames below), or finish with `layout_frames`.
+4. Only set `is_primary: true` when the user explicitly asks for a primary/hero reference.
+5. Check visually with `snapshot -p <id>` (use `--no-labels` for clean aesthetic review) or `board --brief -p <id>` for lightweight layout checks.
 
 ## Follow-ups while chatting with the user
 Don't re-run `board`/`snapshot` every turn — the ids you created are in your context.
-- "this image", "I resized/moved it", "how does it look?", "the one I selected" →
-  `changes -p <id> --view`: what the user changed since your last action + what is selected in the
-  app, and a PNG of exactly those parts. Open it, judge, fix with one batch if needed.
-- Look at anything: `view <item|note|frame id…>`, `view sel` (user's selection), `view --region x,y,w,h`.
-  `--max-dim 600` = cheaper image (default 900). Big board: `board --brief` or `board --frame <id>`.
-- Small edits need no file: `batch '[{"type":"pack_frame","frame_id":"f1","fit":true}]' -p <id>`,
-  or the shortcuts `move`, `update-item`, `pack <frame> --fit`, `note-add`, `frame-update`…
+- "this image", "I changed/selected it", "how does it look?" → run `changes -p <id> --view` first (`changes` = user steps since your last action + app selection; `history` = full log).
+- Find items by visual state (grayscale, flipped, primary, note, feedback) → `board -p <id> --where grayscale` or `items -p <id> --grayscale --flip-x --feedback reject`.
+- Look closely at anything: `view <id…>`, `view sel`, `view --region x,y,w,h` (`--max-dim 600` = cheaper).
+
+## JSON schema (`--json`)
+- `board --json`: `{project, grayscale_all, frames:[{id, title, subtitle, rect:[x,y,w,h], color, items:[{id, asset_id, title, z, is_primary, grayscale, flip_x, opacity, feedback, note, rect:[x,y,w,h]}]}], unassigned_items, notes, arrows}`
 
 ## Batch format
-A JSON array (file path, inline string, or `-` for stdin). Each object = `type` + only the fields
-below (anything else is rejected with the allowed list). Ids you set can be used later in the same batch.
+A JSON array (file path, inline string, or `-` for stdin). Each object = `type` + only the allowed fields below. Ids you set can be used later in the same batch.
 ```json
 [
+ {"type":"create_heading","text":"Bölüm 1: Mimari","x":0,"y":-130,"w":2100},
  {"type":"create_frame","id":"f_arch","title":"01 · Mimari","subtitle":"Dor düzeni","x":0,"y":0,"w":1100,"h":760},
  {"type":"create_frame","id":"f_light","title":"02 · Işık"},
- {"type":"place_asset","asset_id":"ast_…","frame_id":"f_arch","is_primary":true,"note":"sütun oranı"},
- {"type":"place_asset","asset_id":"ast_…","frame_id":"f_arch"},
+ {"type":"place_asset","asset_id":"ast_…","frame_id":"f_arch","note":"sütun oranı"},
  {"type":"pack_frame","frame_id":"f_arch","fit":true},
- {"type":"create_note","text":"Kurallar…","x":0,"y":-260,"w":300,"h":170},
- {"type":"create_arrow","from":"f_arch","to":"f_light","label":"geçiş"}
+ {"type":"layout_frames","gap_x":180,"gap_y":220},
+ {"type":"create_note","text":"Kurallar…","x":0,"y":-300,"w":300,"h":"auto"},
+ {"type":"create_arrow","from":"f_arch","to":"f_light","label":"geçiş","style":"elbow"}
 ]
 ```
 | type | fields |
 |---|---|
 | create_frame | id, title, subtitle, x, y, w(960), h(680), color, bg_opacity(0) — no x/y ⇒ right of existing frames |
-| update_frame / delete_frame | frame_id + fields |
-| place_asset | asset_id, frame_id (auto-packs) or x/y, w(280), h(auto), z, is_primary, grayscale, flip_x, opacity, note, auto_pack |
-| update_item | item_id + x, y, w, h, z, is_primary, grayscale, flip_x, opacity, note |
-| move_items | item_ids, frame_id or x/y or dx/dy |
-| delete_items | item_ids (library asset stays) |
-| pack_frame | frame_id, gap(20), fit (true = resize images to fill the frame, frame snaps to content) |
-| create_note / update_note / delete_note | id/note_id, text, x, y, w(280), h(170), color |
-| create_arrow / delete_arrow | from, to (**frame ids only**), label / arrow_id |
+| update_frame / move_frame / delete_frame | frame_id + fields (`with_items:true` on update_frame, or `move_frame` dx/dy/x/y moves contents too) |
+| layout_frames | gap_x(180), gap_y(220), frame_ids — aligns rows/columns cleanly with contents |
+| clear_board | keep_frames(false), keep_notes(false) — clears board items/frames/notes/arrows (assets stay; undoable) |
+| place_asset | asset_id, frame_id (auto-packs) or x/y, w(280), h(auto), z, is_primary, grayscale, flip_x, opacity, note, feedback, auto_pack |
+| update_item | item_id + x, y, w, h, z, is_primary, grayscale, flip_x, opacity, note, feedback(approve/reject/star/none) |
+| move_items / delete_items | item_ids, frame_id or x/y or dx/dy / item_ids (library asset stays) |
+| pack_frame | frame_id, gap(20), fit(false), reflow(true) |
+| create_note / create_heading / update_note / delete_note | id/note_id, text, x, y, w(280), h(170 or `"auto"`), color, kind(`note`/`heading`) |
+| create_arrow / update_arrow / delete_arrow | from, to (**frame ids only**), label, style(`curve`/`straight`/`elbow`), from_side/to_side(`auto`/`top`/`bottom`/`left`/`right`) / arrow_id |
 | set_grayscale_all | enabled |
 
 ## Geometry
-- A frame's title floats ~45 px **above** its `y`; keep ≥140 px between frames.
-- A note at (x,y) covers down to y+h — above a frame at y=0 use y ≤ −230.
-- An item belongs to the frame that contains its center. `lint -p <id>` lists every problem.
+- A frame's title floats ~45 px **above** its `y`; keep ≥140 px between frames. In multi-row layouts, build/pack top row first or end with `layout_frames`.
+- A note at (x,y) covers down to y+h — above a frame at y=0 use y ≤ −230, or use `"h":"auto"`.
+- An item belongs to the frame that contains its center. `lint -p <id>` lists every problem with exact `dy`/`dx` offsets.
 
 ## Safety & housekeeping
-- One agent per project at a time: if a write returns (423) "Bu projede şu an … çalışıyor", another agent holds that project — tell the user, work on a different project, or retry later. Don't loop on it.
-  When you finish a task on a project, run `release -p <id>` so another agent can use it right away.
-- Every batch is already undoable (`history`, `undo`, `redo`) — no backup needed for normal edits.
-- Take ONE `backup "pre-reorg" -p <id>` before a big reorganization of a board the user built
-  (unchanged boards are not re-saved; only the newest 10 agent backups are kept). `backups`, `restore <id>`.
+- One agent per project at a time: if a write returns (423), another agent holds it — don't loop. Run `release -p <id>` when done.
+- Every batch is undoable (`history`, `undo`, `redo`). Take ONE `backup "pre-reorg" -p <id>` before reorganizing a user-built board.
 - Never delete library assets or projects unless the user asks.
-- Other: `export-png out.png [--frame id]`, `export-folders [--target dir]`, `grayscale-all on|off`,
-  `--json` for machine output. REST: `POST /api/projects/{id}/actions` `{"actor","actions":[…]}`.
+- Extra tools: `export-brief --frame <id>`, `palette [--frame <id>] [--place]`, `export-png`, `export-folders`, `--json`.
