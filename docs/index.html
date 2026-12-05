@@ -24,12 +24,11 @@
     nav { display: flex; align-items: center; justify-content: space-between; padding: 20px 0; }
     .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 16px; text-decoration: none; }
     .brand img { width: 26px; height: 26px; border-radius: 7px; }
-    nav > a:last-child { color: var(--muted); font-size: 14px; text-decoration: none; }
-    nav > a:last-child:hover { color: var(--text); }
+    .gh { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 9px; color: var(--muted); }
+    .gh:hover { color: var(--text); background: var(--surface-2); }
 
-    .hero { text-align: center; padding: 48px 0 0; }
-    .hero img { width: 64px; height: 64px; border-radius: 15px; }
-    h1 { font-size: clamp(30px, 4.5vw, 44px); font-weight: 650; line-height: 1.15; margin: 18px 0 10px; letter-spacing: -0.015em; }
+    .hero { text-align: center; padding: 64px 0 0; }
+    h1 { font-size: clamp(30px, 4.5vw, 44px); font-weight: 650; line-height: 1.15; margin: 0 0 12px; letter-spacing: -0.015em; }
     .lead { color: var(--muted); font-size: 16px; margin: 0 auto; max-width: 560px; }
 
     .install { position: relative; max-width: 780px; margin: 32px auto 0; text-align: left;
@@ -42,30 +41,26 @@
     .copy svg { width: 16px; height: 16px; }
     .copy .ok, .copy.done .cp { display: none; }
     .copy.done .ok { display: block; }
-    .how { color: var(--dim); font-size: 13.5px; text-align: center; margin: 12px 0 0; }
 
     .shot { margin: 48px auto 0; border-radius: 12px; overflow: hidden; border: 1px solid var(--border);
             box-shadow: 0 24px 70px rgba(0,0,0,0.5); }
+    .shot-sm { max-width: 560px; border: 0; box-shadow: none; }
     .shot img { display: block; width: 100%; height: auto; }
 
-    .agents { text-align: center; color: var(--muted); margin: 40px auto 0; max-width: 620px; }
+    .agents { text-align: center; color: var(--muted); margin: 36px auto 0; padding-bottom: 64px; max-width: 620px; }
 
-    footer { margin-top: 56px; padding: 22px 0 32px; border-top: 1px solid var(--border); color: var(--dim); font-size: 13px; text-align: center; }
-    footer a { text-decoration: none; }
-    footer a:hover { color: var(--text); }
   </style>
 </head>
 <body>
   <div class="wrap">
     <nav>
       <a class="brand" href="#"><img src="logo.png" alt="">RefBoard</a>
-      <a href="https://github.com/krstalacam/RefBoard" target="_blank" rel="noopener">GitHub</a>
+      <a class="gh" href="https://github.com/krstalacam/RefBoard" target="_blank" rel="noopener" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="22" height="22" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
     </nav>
 
     <header class="hero">
-      <img src="logo.png" alt="RefBoard">
       <h1>Referanslarını tek panoda topla</h1>
-      <p class="lead">Görselleri sürükle-bırak ya da Pinterest'ten al; çerçeve, not ve oklarla düzenle.</p>
+      <p class="lead">Görselleri sürükle ya da Pinterest'ten ekle, referanslarını istediğin gibi düzenle.</p>
 
       <div class="install">
         <code id="cmd">powershell -c "iex(irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1)"</code>
@@ -74,14 +69,14 @@
           <svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
         </button>
       </div>
-      <p class="how">cmd ya da PowerShell'e yapıştır, Enter. Kurulum penceresi açılır.</p>
     </header>
 
     <div class="shot"><img src="screenshot.png" alt="RefBoard ekranı" loading="lazy"></div>
 
+    <div class="shot shot-sm"><img src="import.png" alt="Pinterest'ten içe aktarma" loading="lazy"></div>
+
     <p class="agents">Claude, Gemini gibi yapay zekâ ajanları da RefBoard'u kullanabilir: senin yerine görsel bulur, panoyu düzenler.</p>
 
-    <footer><a href="https://github.com/krstalacam/RefBoard" target="_blank" rel="noopener">github.com/krstalacam/RefBoard</a></footer>
   </div>
 
   <script>
