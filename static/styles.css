@@ -1420,7 +1420,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .agent-dot.live { background: #4ade80; opacity: 1; box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.2); animation: agentPulse 1.6s ease-in-out infinite; }
 .agent-dot.big { width: 12px; height: 12px; margin: 4px 0 0; }
 @keyframes agentPulse { 50% { box-shadow: 0 0 0 6px rgba(74, 222, 128, 0.05); } }
-.agent-card { width: min(740px, 94vw); }
+.agent-card { width: min(790px, 94vw); }
 .agent-body { gap: 18px; padding: 18px 22px 18px; }
 .agent-sec { display: flex; flex-direction: column; gap: 8px; }
 .agent-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
@@ -1535,6 +1535,6 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .about-facts { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; border-top: 1px solid var(--border); }
 .about-fact { display: flex; align-items: center; gap: 12px; min-height: 26px; font-size: 12px; }
 .about-fact-label { width: 52px; flex-shrink: 0; color: var(--text-muted); }
-.about-fact-value { flex: 1; min-width: 0; word-break: break-all; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
+.about-fact-value { flex: 1; min-width: 0; word-break: break-all; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; user-select: text; -webkit-user-select: text; cursor: text; }
 #aboutMenuDot.hidden { display: none; }
 #aboutMenuDot { margin-left: auto; }

@@ -486,7 +486,6 @@
         <section class="agent-sec">
           <div class="agent-sec-head">
             <span class="agent-sec-label">Bağlantı Metni</span>
-            <span class="agent-sec-hint">Skill kurulu olmayan ajanlara yapıştır</span>
           </div>
           <div class="copy-box">
             <code id="agentPromptText"></code>
@@ -557,6 +556,10 @@
       <div class="modal-body">
         <p id="dialogMessage" class="muted" style="font-size:13px;color:var(--text)"></p>
         <input id="dialogInput" type="text" class="input-ctrl hidden" />
+        <label id="dialogCheckWrap" class="check-inline hidden" style="margin-top:6px">
+          <input id="dialogCheckbox" type="checkbox" />
+          <span id="dialogCheckboxLabel"></span>
+        </label>
       </div>
       <div class="modal-footer">
         <button id="dialogExtraBtn" class="pill-btn pill-danger hidden" type="button">Sil</button>

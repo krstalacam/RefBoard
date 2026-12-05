@@ -2635,7 +2635,8 @@ def api_update_project(project_id: str, req: UpdateProjectRequest):
 
 
 @app.delete("/api/projects/{project_id}")
-def api_delete_project(project_id: str):
+def api_delete_project(project_id: str, delete_assets: bool = Query(default=False)):
+    deleted_assets_count = 0
     with DATA_LOCK:
         projects = load_projects()
         if len(projects) <= 1:
@@ -2643,11 +2644,52 @@ def api_delete_project(project_id: str):
         new_projs = [p for p in projects if p["id"] != project_id]
         if len(new_projs) == len(projects):
             raise HTTPException(status_code=404, detail="Proje bulunamadı.")
+
+        proj_asset_ids: set[str] = set()
+        if delete_assets:
+            b = _read_json(get_board_path(project_id), {})
+            proj_asset_ids = {it["asset_id"] for it in (b.get("items") or []) if it.get("asset_id")}
+
         save_projects(new_projs)
         pdir = _safe_project_dir(project_id)
         if pdir.exists():
             shutil.rmtree(pdir, ignore_errors=True)
-    return {"deleted": project_id, "projects_rev": PROJECTS_REV}
+
+        if delete_assets and proj_asset_ids:
+            still_used_ids: set[str] = set()
+            for p in new_projs:
+                ob = _read_json(get_board_path(p["id"]), {})
+                for it in (ob.get("items") or []):
+                    if it.get("asset_id"):
+                        still_used_ids.add(it["asset_id"])
+            to_delete_ids = proj_asset_ids - still_used_ids
+            if to_delete_ids:
+                assets = load_assets()
+                removed = []
+                remaining = []
+                for a in assets:
+                    if a["id"] in to_delete_ids:
+                        removed.append(a)
+                    else:
+                        remaining.append(a)
+                if removed:
+                    save_assets(remaining)
+                    remaining_files = {a.get("filename") for a in remaining if a.get("filename")}
+                    for a in removed:
+                        if a.get("filename") and a["filename"] not in remaining_files:
+                            for fp in (ASSETS_DIR / a["filename"], THUMBS_DIR / (a.get("thumb_filename") or "")):
+                                try:
+                                    if fp.is_file():
+                                        fp.unlink()
+                                except Exception:
+                                    pass
+                    deleted_assets_count = len(removed)
+    return {
+        "deleted": project_id,
+        "deleted_assets": deleted_assets_count,
+        "projects_rev": PROJECTS_REV,
+        "assets_rev": ASSETS_REV,
+    }
 
 
 class ImportLocalProjectRequest(BaseModel):
@@ -2675,6 +2717,13 @@ def _import_project_file_map(file_map: dict[str, bytes], preview: bool = False) 
     orig_desc = str(proj_meta.get("description") or "").strip()
     board_in = copy.deepcopy(manifest["board"])
     assets_meta = manifest.get("assets") or {}
+
+    existing_names = {(p.get("name") or "").strip().lower() for p in load_projects()}
+    if orig_name.lower() in existing_names:
+        raise HTTPException(
+            status_code=409,
+            detail=f'"{orig_name}" adında bir proje zaten var.',
+        )
 
     if preview:
         return {

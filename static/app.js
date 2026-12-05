@@ -217,6 +217,9 @@
     dialogTitle: $("dialogTitle"),
     dialogMessage: $("dialogMessage"),
     dialogInput: $("dialogInput"),
+    dialogCheckWrap: $("dialogCheckWrap"),
+    dialogCheckbox: $("dialogCheckbox"),
+    dialogCheckboxLabel: $("dialogCheckboxLabel"),
     dialogExtraBtn: $("dialogExtraBtn"),
     dialogOkBtn: $("dialogOkBtn"),
     dialogCloseX: $("dialogCloseX"),
@@ -471,21 +474,31 @@
   }
 
   // --- IN-APP CONFIRM & PROMPT DIALOGS ---
-  function showConfirm({ title = "Onay", message, okText = "Sil", danger = true }) {
+  function showConfirm({ title = "Onay", message, okText = "Sil", danger = true, checkboxLabel = "", checkboxChecked = false }) {
     return new Promise((resolve) => {
       el.dialogTitle.textContent = title;
       el.dialogMessage.textContent = message;
       el.dialogInput.classList.add("hidden");
       el.dialogExtraBtn.classList.add("hidden");
+      const hasCheck = !!checkboxLabel;
+      if (el.dialogCheckWrap) {
+        el.dialogCheckWrap.classList.toggle("hidden", !hasCheck);
+        if (hasCheck) {
+          el.dialogCheckbox.checked = !!checkboxChecked;
+          el.dialogCheckboxLabel.textContent = checkboxLabel;
+        }
+      }
       el.dialogOkBtn.textContent = okText;
       el.dialogOkBtn.className = `pill-btn ${danger ? "pill-danger" : "pill-blue"}`;
       el.dialogModal.classList.remove("hidden");
 
       const done = (val) => {
+        const checked = !!(hasCheck && el.dialogCheckbox && el.dialogCheckbox.checked);
         el.dialogModal.classList.add("hidden");
+        if (el.dialogCheckWrap) el.dialogCheckWrap.classList.add("hidden");
         el.dialogOkBtn.onclick = null;
         el.dialogCloseX.onclick = null;
-        resolve(val);
+        resolve(hasCheck ? { ok: val, checked } : val);
       };
       el.dialogOkBtn.onclick = () => done(true);
       el.dialogCloseX.onclick = () => done(false);
@@ -2574,7 +2587,21 @@
     if (frh) {
       const f = state.board.frames.find((x) => x.id === frh.dataset.frameId);
       if (!f) return;
-      dragOp = { type: "resize-frame", handle: frh.dataset.frameResize, frame: f, startW: screenToWorld(e.clientX, e.clientY), orig: { x: f.x, y: f.y, w: f.w, h: f.h } };
+      const childItems = state.board.items
+        .filter((it) => itemInsideFrame(it, f))
+        .map((it) => ({ it, x: it.x, y: it.y, w: it.w, h: it.h }));
+      const childNotes = state.board.notes
+        .filter((n) => itemInsideFrame(n, f))
+        .map((n) => ({ n, x: n.x, y: n.y, w: n.w, h: n.h }));
+      dragOp = {
+        type: "resize-frame",
+        handle: frh.dataset.frameResize,
+        frame: f,
+        startW: screenToWorld(e.clientX, e.clientY),
+        orig: { x: f.x, y: f.y, w: f.w, h: f.h },
+        childItems,
+        childNotes,
+      };
       return;
     }
 
@@ -2770,8 +2797,27 @@
     }
 
     if (dragOp.type === "resize-frame") {
-      const res = computeResize(dragOp.orig, dragOp.handle, dx, dy, e, 300, 220);
+      const res = computeResize(dragOp.orig, dragOp.handle, dx, dy, e, 180, 140);
       Object.assign(dragOp.frame, res);
+      // Scale contents proportionally with the frame (hold Alt to resize only the frame border)
+      if (!e.altKey && dragOp.orig.w > 0 && dragOp.orig.h > 0) {
+        const sx = res.w / dragOp.orig.w;
+        const sy = res.h / dragOp.orig.h;
+        const s = Math.min(sx, sy);
+        for (const c of dragOp.childItems || []) {
+          c.it.x = Math.round(res.x + (c.x - dragOp.orig.x) * sx);
+          c.it.y = Math.round(res.y + (c.y - dragOp.orig.y) * sy);
+          c.it.w = Math.max(32, Math.round(c.w * s));
+          c.it.h = Math.max(32, Math.round(c.h * s));
+        }
+        for (const c of dragOp.childNotes || []) {
+          c.n.x = Math.round(res.x + (c.x - dragOp.orig.x) * sx);
+          c.n.y = Math.round(res.y + (c.y - dragOp.orig.y) * sy);
+          c.n.w = Math.max(80, Math.round(c.w * s));
+          c.n.h = Math.max(50, Math.round(c.h * s));
+        }
+        renderItems(); renderNotes();
+      }
       renderFrames(); renderArrows();
       return;
     }
@@ -3277,6 +3323,7 @@
       title: "Proje Paketini Aç",
       message: `"${pJson.project_name}" projesi (${pJson.item_count} görsel, ${pJson.frame_count} çerçeve) eklensin mi?`,
       okText: "Projeyi Ekle",
+      danger: false,
     });
     if (!ok) return false;
     toast(`"${pJson.project_name}" içe aktarılıyor…`, "info", 4000);
@@ -3763,19 +3810,24 @@
     const p = state.projects.find((x) => x.id === editingProjectId);
     if (!p || state.projects.length <= 1) return;
     const itemCnt = p.item_count || 0;
-    const ok = await showConfirm({
+    const res = await showConfirm({
       title: "Projeyi Sil",
-      message: `"${p.name}" projesi ve panodaki ${itemCnt} görsel yerleşimi silinsin mi? Kütüphanedeki görseller silinmez, yalnızca bu proje kaldırılır.`,
+      message: `"${p.name}" projesi ve panodaki ${itemCnt} görsel yerleşimi silinsin mi?`,
       okText: "Projeyi Sil",
+      danger: true,
+      checkboxLabel: "Bu projede kullanılan görselleri kütüphaneden ve diskten de tamamen sil (başka projede kullanılmayanlar)",
+      checkboxChecked: false,
     });
-    if (!ok) return;
+    if (!res.ok) return;
     try {
       clearTimeout(projectSaveTimer); projectSaveTimer = null;
-      await api(`/api/projects/${p.id}`, { method: "DELETE" });
+      const delRes = await api(`/api/projects/${p.id}?delete_assets=${res.checked ? "true" : "false"}`, { method: "DELETE" });
       el.projectModal.classList.add("hidden");
       if (state.activeProjectId === p.id) state.activeProjectId = null;
+      if (res.checked) await loadAssets();
       await loadProjects();
-      toast("Proje silindi", "info");
+      const extra = delRes.deleted_assets ? ` (${delRes.deleted_assets} görsel de silindi)` : "";
+      toast(`Proje silindi${extra}`, "info");
     } catch (err) { toast(err.message, "error"); }
   };
 
@@ -4062,6 +4114,7 @@
         title: "Proje Paketini Aç",
         message: `"${pJson.project_name}" projesi (${pJson.item_count} görsel, ${pJson.frame_count} çerçeve) eklensin mi?`,
         okText: "Projeyi Ekle",
+        danger: false,
       });
       if (!ok) return;
       toast(`"${pJson.project_name}" içe aktarılıyor…`, "info", 4000);
