@@ -7,11 +7,11 @@ is undoable and live-syncs to the open app window. Starts the server itself
 when it is not running.
 
   python refboard_cli.py projects
-  python refboard_cli.py board -p kirke
+  python refboard_cli.py board -p baslangic
   python refboard_cli.py pin-search "zen garden" -n 8 --random
-  python refboard_cli.py batch ops.json -p kirke --summary "Avlu yerleşimi"
-  python refboard_cli.py snapshot preview.png -p kirke
-  python refboard_cli.py lint -p kirke
+  python refboard_cli.py batch ops.json -p baslangic --summary "Avlu yerleşimi"
+  python refboard_cli.py snapshot preview.png -p baslangic
+  python refboard_cli.py lint -p baslangic
 
 `-p/--project`, `--json` and `--actor` work before or after the subcommand.
 Full guide: AGENT_GUIDE.md
@@ -813,8 +813,8 @@ def main():
     s = add("project-create", cmd_project_create, "Proje oluştur")
     s.add_argument("name")
     s.add_argument("--desc", default="")
-    s.add_argument("--template", default="empty", choices=["empty", "blank", "kirke"],
-                   help="empty=0 çerçeve, blank=tek başlangıç çerçevesi, kirke=Kirke şablonu")
+    s.add_argument("--template", default="empty", choices=["empty", "blank", "demo"],
+                   help="empty=0 çerçeve, blank=tek başlangıç çerçevesi, demo=örnek pano")
     s = add("project-delete", cmd_project_delete)
     s.add_argument("project_id")
 

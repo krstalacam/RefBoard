@@ -128,118 +128,52 @@ def _board_snapshot(board: dict) -> dict:
     }
 
 
-def _default_kirke_board() -> dict:
+DEMO_NOTE = (
+    "RefBoard'a hoş geldin 👋\n"
+    "• Görsel ekle: dosyayı sürükle, Ctrl+V ile yapıştır ya da Pinterest linki ver.\n"
+    "• Gezin: tekerlekle yakınlaş, orta tuş ya da Space + sürükle ile kaydır, F ile sığdır.\n"
+    "• Çerçeve: bir konuyu/mekânı toplar; içine bıraktığın görsel ona ait olur.\n"
+    "• G gri ton, P seçilenleri ızgaraya diz, Tab panelleri gizle.\n"
+    "• Ajanlar menüsündeki metni Claude ya da Gemini'ye yapıştır, panoyu onlar da düzenlesin."
+)
+
+
+def _demo_board(asset_ids: list[str]) -> dict:
+    """First-run board: one frame with two images and notes that explain the basics."""
+    items = []
+    spots = [(40, 90, 520, 347, "Ana referans: renk ve ışık buradan", True),
+             (600, 90, 300, 367, "Destek: kompozisyon fikri", False)]
+    for i, (aid, (x, y, w, h, note, primary)) in enumerate(zip(asset_ids, spots)):
+        items.append({"id": f"itm_demo{i + 1}", "asset_id": aid, "x": x, "y": y, "w": w, "h": h, "z": i + 1,
+                      "is_primary": primary, "grayscale": False, "flip_x": False, "opacity": 1, "note": note})
     return {
         "version": 1,
-        "viewport": {"x": 120, "y": 80, "zoom": 0.28},
+        "viewport": {"x": 140, "y": 110, "zoom": 0.62},
         "grayscale_all": False,
-        "frames": [
-            {
-                "id": "frame_01_oda",
-                "title": "01 · Kirke'nin Odası",
-                "subtitle": "Üst kat, Z 106 · 5×4m, tavan 4m · Batıya bakan pencere, kline yatak, sandık, kandil, fare deliği",
-                "x": 0, "y": 0, "w": 960, "h": 680,
-                "color": "#d97757"
-            },
-            {
-                "id": "frame_02_galeri",
-                "title": "02 · Aile Galerisi & Merdiven",
-                "subtitle": "Üst kat, Z 106→100 · 36×3m · Sütunlu galeri, kardeşlerin kapıları, avluya inen merdiven",
-                "x": 1080, "y": 0, "w": 960, "h": 680,
-                "color": "#e09f3e"
-            },
-            {
-                "id": "frame_06_safak",
-                "title": "06 · Şafak Kapısı & Ahırlar",
-                "subtitle": "Terasın üstü, Z 115 · 8m altın kapı · Güneş arabası ve atlar (Gün 8)",
-                "x": 3240, "y": 0, "w": 960, "h": 680,
-                "color": "#f0b93a"
-            },
-            {
-                "id": "frame_11_isik",
-                "title": "11 · Genel Işık, Renk & Atmosfer",
-                "subtitle": "Sabah beyaz / akşam turuncu · Bulut denizi · Beyaz mermer, altın, bronz",
-                "x": 0, "y": 820, "w": 960, "h": 680,
-                "color": "#9b87f5"
-            },
-            {
-                "id": "frame_03_avlu",
-                "title": "03 · Avlu",
-                "subtitle": "Zemin, Z 100 · 20×16m, üstü açık · Perse'nin çeşmesi, sunak, saksılarda defne",
-                "x": 1080, "y": 820, "w": 960, "h": 680,
-                "color": "#4ea8de"
-            },
-            {
-                "id": "frame_04_salon",
-                "title": "04 · Büyük Salon",
-                "subtitle": "Zemin, Z 100 · 36×18m, tavan 14m · Gümüş kapılar, Helios'un tahtı, Prometheus sütunu",
-                "x": 2160, "y": 820, "w": 960, "h": 680,
-                "color": "#f4a261"
-            },
-            {
-                "id": "frame_05_teras",
-                "title": "05 · Doğu Terası",
-                "subtitle": "Zemin, Z 100 · 40×12m · Sütunlu revak, nar, incir, asma çardağı, heliotrop saksıları",
-                "x": 3240, "y": 820, "w": 960, "h": 680,
-                "color": "#e76f51"
-            },
-            {
-                "id": "frame_10_havuz",
-                "title": "10 · Perilerin Havuzu",
-                "subtitle": "Z 1 · 10×6m · Kayaların arasında yarı kapalı havuz, yosun, eğreltiotu (Gün 7 · Skylla)",
-                "x": 0, "y": 1640, "w": 960, "h": 680,
-                "color": "#2ec4b6"
-            },
-            {
-                "id": "frame_09_kiyi",
-                "title": "09 · Glaukos'un Kıyısı",
-                "subtitle": "Z 0–2 · 60m çakıllı kumsal · Tekne, ağlar, ateş, arkada çamlar",
-                "x": 1080, "y": 1640, "w": 960, "h": 680,
-                "color": "#38bdf8"
-            },
-            {
-                "id": "frame_08_tepe",
-                "title": "08 · Çiçek Tepesi",
-                "subtitle": "Z 30 · 30×20m · Kuru çimen, sarı çiçekler, tek yaşlı zeytin, kıyıya düşüş yamacı",
-                "x": 2160, "y": 1640, "w": 960, "h": 680,
-                "color": "#a3be8c"
-            },
-            {
-                "id": "frame_07_patika",
-                "title": "07 · Patika & Sis Kuşağı",
-                "subtitle": "Z 100→30 · ~180m zikzak · Maki çalıları, ardıç, kekik, Z 60–80 sis & sınır taşları",
-                "x": 3240, "y": 1640, "w": 960, "h": 680,
-                "color": "#8892b0"
-            },
-            {
-                "id": "frame_99_sonra",
-                "title": "99 · Sonra / Elenenler",
-                "subtitle": "Şimdilik uymayan ama ileride (Aiaia / Girit / diğer projeler) kullanılabilecek görseller",
-                "x": 0, "y": 2460, "w": 2040, "h": 640,
-                "color": "#64748b"
-            },
-        ],
-        "items": [],
+        "frames": [{
+            "id": "frame_demo", "title": "Örnek çerçeve",
+            "subtitle": "Görselleri buraya sürükle · başlığa çift tıklayıp değiştir",
+            "x": 0, "y": 0, "w": 960, "h": 560, "color": "#4ea8de",
+        }],
+        "items": items,
         "notes": [
-            {
-                "id": "note_kirke_kural",
-                "x": 2160, "y": 120, "w": 420, "h": 220,
-                "color": "#fef08a",
-                "text": "KİRKE BÖLÜM 1 KURALLARI:\n• Sol eski, sağ yeni (Batı → Doğu)\n• Çim yok: taş, toprak ve çakıl\n• Her mekânda: 1 ANA REF + 2-3 destek\n• Her görselin altına 'bundan ne alıyorum' notu yaz!"
-            }
+            {"id": "note_demo_help", "x": 1020, "y": 0, "w": 420, "h": 300, "color": "#fef08a", "text": DEMO_NOTE},
+            {"id": "note_demo_tip", "x": 1020, "y": 340, "w": 420, "h": 140, "color": "#a7f3d0",
+             "text": "İpucu: bu projeyi silip kendi projeni oluşturabilirsin (üstteki proje menüsü → +)."},
         ],
-        "arrows": [
-            {"id": "arr_1", "from": "frame_01_oda", "to": "frame_02_galeri", "label": "sağa"},
-            {"id": "arr_2", "from": "frame_02_galeri", "to": "frame_03_avlu", "label": "merdiven"},
-            {"id": "arr_3", "from": "frame_03_avlu", "to": "frame_04_salon", "label": "gümüş kapı"},
-            {"id": "arr_4", "from": "frame_04_salon", "to": "frame_05_teras", "label": "doğu kapısı"},
-            {"id": "arr_5", "from": "frame_05_teras", "to": "frame_06_safak", "label": "Gün 8 · ahırlar"},
-            {"id": "arr_6", "from": "frame_05_teras", "to": "frame_07_patika", "label": "çalıların arkası"},
-            {"id": "arr_7", "from": "frame_07_patika", "to": "frame_08_tepe", "label": "tepe kolu"},
-            {"id": "arr_8", "from": "frame_08_tepe", "to": "frame_09_kiyi", "label": "düşüş · Gün 3"},
-            {"id": "arr_9", "from": "frame_09_kiyi", "to": "frame_10_havuz", "label": "sola · Gün 7"},
-        ],
+        "arrows": [],
     }
+
+
+def _seed_demo_project() -> dict:
+    asset_ids = []
+    for name, title in (("demo-mountains.jpg", "Örnek: dağlar"), ("demo-sea.jpg", "Örnek: kıyı")):
+        f = STATIC_DIR / "demo" / name
+        if f.exists():
+            info = save_image_bytes(f.read_bytes(), ASSETS_DIR, THUMBS_DIR, ".jpg")
+            asset, _ = register_or_get_asset(info, title=title, tags=["örnek"])
+            asset_ids.append(asset["id"])
+    return _demo_board(asset_ids)
 
 
 def _empty_board() -> dict:
@@ -287,17 +221,17 @@ def init_storage() -> None:
             _atomic_write_json(ASSETS_INDEX_FILE, {"assets": []})
 
         if not PROJECTS_INDEX_FILE.exists():
-            kirke_proj = {
-                "id": "kirke",
-                "name": "Kirke — Bölüm 1 (Helios'un Sarayı)",
-                "description": "Helios'un sarayı, patika, çiçek tepesi, Glaukos'un kıyısı ve perilerin havuzu referans panosu",
+            demo_proj = {
+                "id": "baslangic",
+                "name": "Başlangıç",
+                "description": "RefBoard'u tanıtan örnek pano",
                 "created_at": _now_iso(),
                 "updated_at": _now_iso(),
             }
-            _atomic_write_json(PROJECTS_INDEX_FILE, {"projects": [kirke_proj]})
-            kirke_board_path = PROJECTS_DIR / "kirke" / "board.json"
-            if not kirke_board_path.exists():
-                _atomic_write_json(kirke_board_path, _default_kirke_board())
+            _atomic_write_json(PROJECTS_INDEX_FILE, {"projects": [demo_proj]})
+            demo_board_path = PROJECTS_DIR / "baslangic" / "board.json"
+            if not demo_board_path.exists():
+                _atomic_write_json(demo_board_path, _seed_demo_project())
 
 
 def load_assets() -> list[dict]:
@@ -1176,6 +1110,9 @@ async def _track_cli(request, call_next):
     return response
 
 
+SKILL_LABELS = {"claude": "Claude", "gemini": "Gemini"}
+
+
 def _skill_targets() -> dict[str, dict]:
     """name -> {root: folder that must exist (the agent is installed), path: SKILL.md, label}."""
     home = Path(os.environ.get("REFBOARD_SKILL_HOME") or Path.home())
@@ -1186,7 +1123,7 @@ def _skill_targets() -> dict[str, dict]:
         "kiro": home / ".kiro" / "skills",
     }
     out = {
-        actor: {"root": d.parent if actor != "gemini" else d.parent.parent, "label": AGENT_NAMES[actor],
+        actor: {"root": d.parent if actor != "gemini" else d.parent.parent, "label": SKILL_LABELS.get(actor, AGENT_NAMES[actor]),
                 "path": d / SKILL_NAME / "SKILL.md"}
         for actor, d in skill_dirs.items()
     }
@@ -1252,6 +1189,15 @@ def _sync_skills() -> dict[str, dict]:
         return _sync_skills_locked()
 
 
+def _skill_states() -> dict[str, dict]:
+    """Read-only: what is installed for each agent (a source copy when RefBoard is also installed)."""
+    out = {}
+    for name, t in _skill_targets().items():
+        state = "absent" if not t["root"].exists() else ("ok" if t["path"].exists() else "missing")
+        out[name] = {"state": state, "path": str(t["path"]), "label": t["label"]}
+    return out
+
+
 def _sync_skills_locked() -> dict[str, dict]:
     want = _skill_text()
     out = {}
@@ -1288,7 +1234,7 @@ except Exception:
 @app.get("/api/agent/status")
 def api_agent_status(request: Request):
     # also picks up guide edits and agents installed since startup
-    skills = _sync_skills() if _owns_skills() else {}
+    skills = _sync_skills() if _owns_skills() else _skill_states()
     _write_guide_file()
     return {
         "server_url": str(request.base_url).rstrip("/"),
@@ -2120,8 +2066,8 @@ def api_create_project(req: CreateProjectRequest):
         save_projects(projects)
 
         tpl = (req.template or "blank").strip().lower()
-        if tpl == "kirke":
-            board = _default_kirke_board()
+        if tpl == "demo":
+            board = _seed_demo_project()
         elif tpl == "empty":
             board = _empty_board()
         else:
@@ -2572,14 +2518,6 @@ if __name__ == "__main__":
     })
     atexit.register(_cleanup_runtime)
     UPDATER.start_background()
-    if not INSTALL_ROOT and port == 8765:
-        # Lets Setup offer to bring this copy's boards and images into a new installation.
-        try:
-            legacy = Path(os.environ.get("LOCALAPPDATA", "")) / "RefBoard" / "legacy.json"
-            legacy.parent.mkdir(parents=True, exist_ok=True)
-            legacy.write_text(json.dumps({"data_dir": str(DATA_DIR)}), encoding="utf-8")
-        except Exception:
-            pass
     print(f"\n  RefBoard Studio calisiyor: http://127.0.0.1:{port}\n")
     try:
         uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

@@ -100,9 +100,9 @@ def build_runtime(rid: str) -> Path:
 
 
 # ---------------- app + launcher + setup ----------------
-def compile_cs(out: Path, sources: list[Path], refs: list[str], icon: Path) -> None:
+def compile_cs(out: Path, sources: list[Path], refs: list[str], icon: Path, extra: tuple = ()) -> None:
     sh([CSC, "-nologo", "-target:winexe", "-optimize", f"-out:{out}", f"-win32icon:{icon}",
-        *[f"-r:{r}" for r in refs], *sources], cwd=SRC)
+        *[f"-r:{r}" for r in refs], *extra, *sources], cwd=SRC)
 
 
 def build_app(version: str) -> Path:
@@ -129,7 +129,8 @@ def build_setup() -> Path:
     out = FEED / "RefBoard-Setup.exe"
     compile_cs(out, [REL / "setup_src.cs"],
                ["System.Windows.Forms.dll", "System.Drawing.dll", "System.Web.Extensions.dll",
-                "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"], SRC / "RefBoard.ico")
+                "System.IO.Compression.dll", "System.IO.Compression.FileSystem.dll"], SRC / "RefBoard.ico",
+               (f"-resource:{SRC / 'RefBoard.ico'},RefBoard.ico",))
     return out
 
 

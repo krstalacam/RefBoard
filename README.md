@@ -5,8 +5,15 @@
 `refboard_cli.py` üzerinden düzenleyebilir.
 
 ## Kurulum (Windows)
-1. [**RefBoard-Setup.exe**](https://github.com/krstalacam/RefBoard/releases/download/feed/RefBoard-Setup.exe)'yi indir ve çalıştır.
-2. Kurulum klasörünü seç (ör. `D:\RefBoard`) ve **Kur**'a bas. Yönetici izni gerekmez; Python da gerekmez (kurulumla gelir).
+PowerShell'i aç ve şunu yapıştır:
+```powershell
+irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex
+```
+Kurulum penceresi açılır: klasörü seç (ör. `D:\RefBoard`), **Kur**'a bas. Bitince RefBoard kendiliğinden açılır.
+Yönetici izni de Python da gerekmez (kurulumla gelir).
+
+İstersen [RefBoard-Setup.exe](https://github.com/krstalacam/RefBoard/releases/download/feed/RefBoard-Setup.exe)'yi
+tarayıcıdan da indirebilirsin; imzasız olduğu için Windows SmartScreen "Ek bilgi → Yine de çalıştır" isteyebilir.
 
 RefBoard kendini otomatik günceller: yeni sürüm arka planda iner, altta **"Güncelleme hazır · Yeniden başlat"** çıkar.
 Basınca (ya da uygulamayı bir sonraki açışta) "RefBoard güncelleniyor" ekranı açılır; yeni sürüm açılmazsa önceki sürüme dönülür.

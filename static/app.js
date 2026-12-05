@@ -869,7 +869,6 @@
       btn.title = p.description || "";
       btn.innerHTML = `
         <span class="row-name">${escapeHtml(p.name)}</span>
-        <span class="item-count">${p.item_count}</span>
         <button class="row-edit" type="button" title="Proje ayarları" aria-label="Proje ayarları">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
         </button>
@@ -1302,7 +1301,7 @@
       card.addEventListener("pointerleave", () => card.classList.remove("hov"));
       card.addEventListener("dragstart", (ev) => {
         card.classList.remove("hov");
-        document.body.classList.add("asset-dragging");
+        requestAnimationFrame(() => { if (state.draggingAssetPreview) document.body.classList.add("asset-dragging"); });
         const ids =state.selectedAssetIds.has(a.id) ? Array.from(state.selectedAssetIds) : [a.id];
         ev.dataTransfer.setData("application/x-refboard-assets", JSON.stringify(ids));
         ev.dataTransfer.effectAllowed = "copy";
@@ -2903,6 +2902,46 @@
     }
   });
 
+  // --- DROP ON THE LIBRARY PANEL: add to the library only, nothing is placed on the board ---
+  const libPanel = $("leftSidebar");
+  let libDepth = 0;
+  const isExternalDrag = (e) => !state.draggingAssetPreview &&
+    !e.dataTransfer.types.includes("application/x-refboard-assets");
+  libPanel.addEventListener("dragenter", (e) => {
+    if (!isExternalDrag(e)) return;
+    e.preventDefault();
+    libDepth++;
+    libPanel.classList.add("lib-drop");
+  });
+  libPanel.addEventListener("dragover", (e) => {
+    if (!isExternalDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  libPanel.addEventListener("dragleave", () => {
+    libDepth = Math.max(0, libDepth - 1);
+    if (!libDepth) libPanel.classList.remove("lib-drop");
+  });
+  libPanel.addEventListener("drop", async (e) => {
+    if (!isExternalDrag(e)) return;
+    e.preventDefault();
+    libDepth = 0;
+    libPanel.classList.remove("lib-drop");
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      await uploadLocalFiles(e.dataTransfer.files, null);
+      return;
+    }
+    let url = (e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text/plain") || "").trim().split("\n")[0];
+    if (!/^https?:\/\//i.test(url)) {
+      const html = e.dataTransfer.getData("text/html") || "";
+      const m = html.match(/https?:\/\/[^"'\s<>]*pinterest\.[^"'\s<>]+\/pin\/\d+[^"'\s<>]*/i) ||
+                html.match(/https?:\/\/i\.pinimg\.com\/[^"'\s<>]+/i);
+      const img = html.match(/<img[^>]+src=["']([^"']+)["']/i);
+      url = (m && m[0]) || (img && img[1]) || "";
+    }
+    if (/^https?:\/\//i.test(url)) await handleQuickUrlImport(url, null);
+  });
+
   // --- BOARD CLIPBOARD: Ctrl+C / Ctrl+X / Ctrl+V (#1) ---
   function copySelectionToClipboard(cut = false) {
     const selFrameIds = new Set(state.selectedFrameIds);
@@ -3045,7 +3084,7 @@
       const assets = (res.uploaded || []).map((u) => u.asset);
       if (wPos && assets.length === 1) placeAssetOnBoard(assets[0], wPos.x, wPos.y);
       else if (wPos && assets.length > 1) placeAssetsGrid(assets, wPos.x, wPos.y, Math.min(5, assets.length));
-      toast(`${assets.length} görsel eklendi`, "success");
+      toast(wPos ? `${assets.length} görsel eklendi` : `${assets.length} görsel kütüphaneye eklendi`, "success");
     } catch (err) { toast(`Yükleme hatası: ${err.message}`, "error"); }
   }
 
@@ -3059,7 +3098,10 @@
       });
       if (res.kind === "board") { openImportModal(url); pollImportJob(res.job_id, false); return; }
       await loadAssets();
-      if (res.asset) { placeAssetOnBoard(res.asset, wPos.x, wPos.y); toast(`Eklendi: ${res.asset.title}`, "success"); }
+      if (res.asset) {
+        if (wPos) placeAssetOnBoard(res.asset, wPos.x, wPos.y);
+        toast(wPos ? `Eklendi: ${res.asset.title}` : `Kütüphaneye eklendi: ${res.asset.title}`, "success");
+      }
     } catch (err) { toast(err.message, "error", 4000); }
   }
 

@@ -553,8 +553,7 @@ kbd {
 .asset-grid::-webkit-scrollbar { width: 5px; }
 /* While a card is dragged the scrollbar is swapped for equal padding: a native scrollbar gets no
    dragover events, so crossing it showed the "no drop" cursor between the library and the board. */
-body.asset-dragging .asset-grid { padding-right: 9px; }
-body.asset-dragging .asset-grid::-webkit-scrollbar { width: 0; }
+body.asset-dragging .asset-grid { overflow-y: hidden; padding-right: 9px; }
 .asset-grid::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
 .asset-grid.sb-active::-webkit-scrollbar-thumb { background: var(--border-strong); }
 
@@ -1459,3 +1458,11 @@ body.asset-dragging .asset-grid::-webkit-scrollbar { width: 0; }
 .update-pill:hover { background: rgba(22, 101, 52, 0.95); }
 .update-pill.hidden { display: none; }
 [data-theme="light"] .update-pill { color: #14532d; background: rgba(220, 252, 231, 0.95); }
+
+/* --- EXTERNAL FILES DRAGGED OVER THE LIBRARY --- */
+.asset-drawer.lib-drop { outline: 2px dashed var(--blue); outline-offset: -6px; }
+.asset-drawer.lib-drop::after {
+  content: "Kütüphaneye ekle"; position: absolute; left: 50%; bottom: 18px; transform: translateX(-50%);
+  padding: 6px 14px; border-radius: 99px; background: var(--blue); color: #fff; font-size: 12px; font-weight: 600;
+  pointer-events: none; white-space: nowrap;
+}

@@ -1,10 +1,11 @@
 // RefBoard-Setup.exe — downloads the latest RefBoard from the GitHub "feed" release and installs it
-// per user (no admin) into a folder the user picks. Later updates are done by RefBoard itself.
-// C# 5, .NET Framework 4.x: csc /r:System.Web.Extensions.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll
+// per user (no admin) into a folder the user picks, then starts it. Later updates are done by RefBoard itself.
+// C# 5, .NET Framework 4.x. Build: see release/release.py (embeds RefBoard.ico as a resource).
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
@@ -19,78 +20,199 @@ using Microsoft.Win32;
 
 [assembly: AssemblyTitle("RefBoard Kurulumu")]
 [assembly: AssemblyProduct("RefBoard")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+
+// ---------- Windows' modern folder picker (the same one Explorer uses) ----------
+[ComImport, Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IShellItem {
+    void BindToHandler();
+    void GetParent();
+    void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
+    void GetAttributes();
+    void Compare();
+}
+
+[ComImport, Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7")]
+class FileOpenDialogRCW { }
+
+[ComImport, Guid("42F85136-DB7E-439C-85F1-E4075D135FC8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IFileDialog {
+    [PreserveSig] int Show(IntPtr parent);
+    void SetFileTypes();
+    void SetFileTypeIndex();
+    void GetFileTypeIndex();
+    void Advise();
+    void Unadvise();
+    void SetOptions(uint fos);
+    void GetOptions(out uint pfos);
+    void SetDefaultFolder(IShellItem psi);
+    void SetFolder(IShellItem psi);
+    void GetFolder(out IShellItem ppsi);
+    void GetCurrentSelection(out IShellItem ppsi);
+    void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+    void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+    void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+    void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+    void SetFileNameLabel();
+    void GetResult(out IShellItem ppsi);
+}
+
+static class FolderPicker {
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    static extern void SHCreateItemFromParsingName([MarshalAs(UnmanagedType.LPWStr)] string path, IntPtr pbc,
+        [MarshalAs(UnmanagedType.LPStruct)] Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItem item);
+
+    public static string Pick(IntPtr owner, string initialDir, string title) {
+        var dlg = (IFileDialog)new FileOpenDialogRCW();
+        try {
+            uint opts;
+            dlg.GetOptions(out opts);
+            dlg.SetOptions(opts | 0x20 | 0x40);  // FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+            dlg.SetTitle(title);
+            dlg.SetOkButtonLabel("Bu klasöre kur");
+            while (!string.IsNullOrEmpty(initialDir) && !Directory.Exists(initialDir)) initialDir = Path.GetDirectoryName(initialDir);
+            if (!string.IsNullOrEmpty(initialDir)) {
+                try { IShellItem f; SHCreateItemFromParsingName(initialDir, IntPtr.Zero, typeof(IShellItem).GUID, out f); dlg.SetFolder(f); } catch { }
+            }
+            if (dlg.Show(owner) == 0) {
+                IShellItem r; dlg.GetResult(out r);
+                string path; r.GetDisplayName(0x80058000, out path);  // SIGDN_FILESYSPATH
+                return path ?? "";
+            }
+        } catch { }
+        finally { Marshal.ReleaseComObject(dlg); }
+        return "";
+    }
+}
+
+// ---------- small custom-drawn controls ----------
+class FlatButton : Button {
+    public FlatButton(string text, Color baseColor, Color hover) {
+        Text = text;
+        FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0;
+        FlatAppearance.MouseOverBackColor = hover; FlatAppearance.MouseDownBackColor = hover;
+        BackColor = baseColor; ForeColor = Color.White; Cursor = Cursors.Hand;
+        Font = new Font("Segoe UI Semibold", 10f);
+    }
+}
+
+class SlimProgress : Control {
+    double value;
+    public double Value { get { return value; } set { this.value = Math.Max(0, Math.Min(1, value)); Invalidate(); } }
+    public SlimProgress() { DoubleBuffered = true; Height = 6; }
+    protected override void OnPaint(PaintEventArgs e) {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent.BackColor);
+        using (var bg = new SolidBrush(Color.FromArgb(36, 40, 52))) Fill(g, bg, Width);
+        int w = (int)(Width * value);
+        if (w > 0) using (var fg = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(w, 2), Height), Color.FromArgb(59, 130, 246), Color.FromArgb(139, 92, 246), 0f)) Fill(g, fg, w);
+    }
+    void Fill(Graphics g, Brush b, int w) {
+        using (var p = new GraphicsPath()) {
+            int r = Height;
+            p.AddArc(0, 0, r, r, 90, 180); p.AddArc(Math.Max(0, w - r), 0, r, r, 270, 180); p.CloseFigure();
+            g.FillPath(b, p);
+        }
+    }
+}
 
 class SetupForm : Form {
-    const string DefaultFeed = "https://github.com/krstalacam/RefBoard/releases/download/feed/latest.json";
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RefBoard";
 
-    readonly string feed;
-    readonly TextBox folder;
-    readonly CheckBox desktop, importData;
-    readonly Button change, install, open;
-    readonly ProgressBar bar;
-    readonly Label status, importFrom;
-    string legacyData = "";
-    string root = "";
+    static readonly Color Bg = Color.FromArgb(15, 17, 23), Card = Color.FromArgb(24, 27, 36), Line = Color.FromArgb(44, 49, 63),
+        Fg = Color.FromArgb(232, 234, 242), Muted = Color.FromArgb(140, 147, 166),
+        Blue = Color.FromArgb(37, 99, 235), BlueHover = Color.FromArgb(59, 118, 245),
+        Gray = Color.FromArgb(38, 42, 54), GrayHover = Color.FromArgb(52, 57, 72);
 
-    static readonly Color Bg = Color.FromArgb(17, 19, 26), Fg = Color.FromArgb(230, 232, 240), Muted = Color.FromArgb(150, 156, 172);
+    readonly string feed;
+    readonly Label folderText, status;
+    readonly CheckBox desktop;
+    readonly FlatButton change, install;
+    readonly SlimProgress bar;
+    readonly Panel folderBox;
+    string root = "";
+    public string SilentLog = null;  // --silent: no window, progress goes to this file
 
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int s);
 
     public SetupForm(string feed) {
         this.feed = feed;
         Text = "RefBoard Kurulumu";
-        FormBorderStyle = FormBorderStyle.FixedDialog;
+        FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(540, 330);
+        ClientSize = new Size(560, 340);
         BackColor = Bg; ForeColor = Fg;
-        Font = new Font("Segoe UI", 9.5f);
-        try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+        Font = new Font("Segoe UI", 9.75f);
+        Icon small = LoadIcon(32);
+        if (small != null) Icon = small;
 
-        Controls.Add(new Label { Text = "RefBoard", Font = new Font("Segoe UI Semibold", 18f), AutoSize = true, Location = new Point(26, 18) });
-        Controls.Add(new Label { Text = "Referans panosu. Kurulduktan sonra kendini otomatik günceller.", ForeColor = Muted, AutoSize = true, Location = new Point(29, 58) });
+        // header: big icon + title
+        var logo = new PictureBox { Location = new Point(32, 30), Size = new Size(56, 56), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg };
+        logo.Image = LoadLogo();
+        Controls.Add(logo);
+        Controls.Add(new Label { Text = "RefBoard", Font = new Font("Segoe UI Semibold", 20f), AutoSize = true, Location = new Point(100, 28), BackColor = Bg });
+        Controls.Add(new Label { Text = "Referans panon. Kurulduktan sonra kendini güncel tutar.", ForeColor = Muted, AutoSize = true, Location = new Point(103, 66), BackColor = Bg });
 
-        Controls.Add(new Label { Text = "Kurulum klasörü", AutoSize = true, Location = new Point(28, 96) });
-        folder = new TextBox { Location = new Point(30, 120), Size = new Size(380, 26), BackColor = Color.FromArgb(28, 31, 41), ForeColor = Fg, BorderStyle = BorderStyle.FixedSingle };
-        change = Btn("Değiştir", new Point(420, 118), 92);
+        // install folder "card"
+        Controls.Add(new Label { Text = "KURULUM KLASÖRÜ", Font = new Font("Segoe UI Semibold", 8.25f), ForeColor = Muted, AutoSize = true, Location = new Point(32, 116), BackColor = Bg });
+        folderBox = new Panel { Location = new Point(32, 138), Size = new Size(496, 44), BackColor = Card };
+        folderBox.Paint += (s, e) => { using (var p = new Pen(Line)) e.Graphics.DrawRectangle(p, 0, 0, folderBox.Width - 1, folderBox.Height - 1); };
+        folderText = new Label { AutoSize = false, AutoEllipsis = true, Location = new Point(14, 1), Size = new Size(368, 42), TextAlign = ContentAlignment.MiddleLeft, BackColor = Card, ForeColor = Fg, Cursor = Cursors.Hand };
+        change = new FlatButton("Değiştir…", Gray, GrayHover) { Location = new Point(392, 7), Size = new Size(96, 30), Font = new Font("Segoe UI", 9.5f) };
         change.Click += (s, e) => PickFolder();
-        Controls.Add(folder);
+        folderText.Click += (s, e) => PickFolder();
+        folderBox.Controls.Add(folderText); folderBox.Controls.Add(change);
+        Controls.Add(folderBox);
 
-        desktop = new CheckBox { Text = "Masaüstüne kısayol koy", Checked = true, AutoSize = true, Location = new Point(30, 160) };
-        importData = new CheckBox { Text = "", Checked = true, AutoSize = true, Location = new Point(30, 188), Visible = false };
-        importFrom = new Label { Text = "", ForeColor = Muted, Font = new Font("Segoe UI", 8.5f), AutoSize = false, Size = new Size(462, 18), Location = new Point(48, 208), Visible = false };
-        Controls.Add(desktop); Controls.Add(importData); Controls.Add(importFrom);
+        desktop = new CheckBox { Text = "Masaüstüne kısayol koy", Checked = true, AutoSize = true, Location = new Point(33, 196), BackColor = Bg, Cursor = Cursors.Hand };
+        Controls.Add(desktop);
 
-        bar = new ProgressBar { Location = new Point(30, 238), Size = new Size(482, 8), Maximum = 1000 };
-        status = new Label { Text = "", ForeColor = Muted, AutoSize = false, Size = new Size(482, 20), Location = new Point(28, 252) };
+        bar = new SlimProgress { Location = new Point(32, 244), Width = 496, Visible = false };
+        status = new Label { Text = "", ForeColor = Muted, AutoSize = false, AutoEllipsis = true, Size = new Size(496, 22), Location = new Point(30, 256), BackColor = Bg };
         Controls.Add(bar); Controls.Add(status);
 
-        install = Btn("Kur", new Point(392, 282), 120);
-        install.BackColor = Color.FromArgb(37, 99, 235);
+        install = new FlatButton("Kur", Blue, BlueHover) { Location = new Point(388, 286), Size = new Size(140, 36) };
         install.Click += (s, e) => Start();
-        open = Btn("RefBoard'u aç", new Point(372, 282), 140);
-        open.Visible = false;
-        open.BackColor = Color.FromArgb(22, 128, 61);
-        open.Click += (s, e) => { try { Process.Start(Path.Combine(root, "RefBoard.exe")); } catch { } Close(); };
+        Controls.Add(install);
+        AcceptButton = install;
 
         Prefill();
     }
 
     protected override void OnHandleCreated(EventArgs e) {
         base.OnHandleCreated(e);
-        try { int d = 1; DwmSetWindowAttribute(Handle, 20, ref d, 4); } catch { }
+        try { int d = 1; DwmSetWindowAttribute(Handle, 20, ref d, 4); int c = 0x00171110; DwmSetWindowAttribute(Handle, 35, ref c, 4); } catch { }
     }
 
-    Button Btn(string text, Point at, int w) {
-        var b = new Button { Text = text, Location = at, Size = new Size(w, 32), FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(38, 42, 54), ForeColor = Fg };
-        b.FlatAppearance.BorderColor = Color.FromArgb(60, 66, 82);
-        Controls.Add(b);
-        return b;
+    // The largest picture in RefBoard.ico (PNG frames can't go through Icon.ToBitmap).
+    static Image LoadLogo() {
+        try {
+            byte[] ico;
+            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("RefBoard.ico"))
+            using (var ms = new MemoryStream()) { s.CopyTo(ms); ico = ms.ToArray(); }
+            int count = BitConverter.ToUInt16(ico, 4), best = -1, bestW = 0;
+            for (int i = 0; i < count; i++) {
+                int w = ico[6 + i * 16]; if (w == 0) w = 256;
+                if (w > bestW) { bestW = w; best = i; }
+            }
+            int size = BitConverter.ToInt32(ico, 6 + best * 16 + 8), off = BitConverter.ToInt32(ico, 6 + best * 16 + 12);
+            if (ico[off] == 0x89 && ico[off + 1] == 0x50) return Image.FromStream(new MemoryStream(ico, off, size));
+            using (var s2 = new MemoryStream(ico)) return new Icon(s2, bestW, bestW).ToBitmap();
+        } catch { return null; }
+    }
+
+    static Icon LoadIcon(int size) {
+        try {
+            using (var s = Assembly.GetExecutingAssembly().GetManifestResourceStream("RefBoard.ico"))
+                if (s != null) return new Icon(s, size, size);
+        } catch { }
+        try { return Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { return null; }
     }
 
     static string LocalApp { get { return Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData); } }
+
+    void SetFolder(string path) { root = path.Trim().TrimEnd('\\'); folderText.Text = root; }
 
     void Prefill() {
         string def = Path.Combine(LocalApp, "Programs", "RefBoard");
@@ -99,74 +221,64 @@ class SetupForm : Form {
             string r = (string)info["root"];
             if (File.Exists(Path.Combine(r, "current.txt"))) { def = r; install.Text = "Yeniden kur"; }
         } catch { }
-        folder.Text = def;
-        // A RefBoard that was run from a source folder: offer to bring its boards and images along.
-        try {
-            var leg = Json(File.ReadAllText(Path.Combine(LocalApp, "RefBoard", "legacy.json")));
-            string d = (string)leg["data_dir"];
-            if (Directory.Exists(Path.Combine(d, "projects"))) {
-                legacyData = d;
-                importData.Text = "Mevcut panolarımı ve görsellerimi kopyala";
-                importFrom.Text = Shorten(d, 70);
-                importData.Visible = importFrom.Visible = true;
-            }
-        } catch { }
+        SetFolder(def);
     }
-
-    static string Shorten(string s, int n) { return s.Length <= n ? s : "…" + s.Substring(s.Length - n + 1); }
 
     void PickFolder() {
-        using (var dlg = new FolderBrowserDialog { Description = "RefBoard'un kurulacağı klasörü seç (içinde RefBoard klasörü oluşturulur)", ShowNewFolderButton = true }) {
-            try { dlg.SelectedPath = Path.GetDirectoryName(folder.Text); } catch { }
-            if (dlg.ShowDialog(this) == DialogResult.OK) {
-                string p = dlg.SelectedPath;
-                folder.Text = Path.GetFileName(p.TrimEnd('\\')).Equals("RefBoard", StringComparison.OrdinalIgnoreCase) ? p : Path.Combine(p, "RefBoard");
-            }
-        }
+        if (!change.Enabled) return;
+        string p = FolderPicker.Pick(Handle, root, "RefBoard'un kurulacağı yeri seç");
+        if (string.IsNullOrEmpty(p)) return;
+        // Picking "D:\" or "D:\Programlar" installs into "...\RefBoard" inside it.
+        SetFolder(Path.GetFileName(p.TrimEnd('\\')).Equals("RefBoard", StringComparison.OrdinalIgnoreCase) ? p : Path.Combine(p, "RefBoard"));
     }
-
-    public string SilentLog = null;  // --silent: no window, progress goes to this file
 
     void Ui(string text, double frac) {
         if (SilentLog != null) { try { File.AppendAllText(SilentLog, text + "\r\n"); } catch { } return; }
         BeginInvoke(new Action(() => {
             status.Text = text;
-            if (frac >= 0) bar.Value = Math.Max(0, Math.Min(1000, (int)(frac * 1000)));
+            if (frac >= 0) bar.Value = frac;
         }));
     }
 
     void Start() {
-        root = folder.Text.Trim().TrimEnd('\\');
         if (root.Length < 3 || !Path.IsPathRooted(root)) { MessageBox.Show(this, "Geçerli bir klasör seç.", "RefBoard"); return; }
         foreach (var p in Process.GetProcessesByName("RefBoard")) {
             try {
                 if (Path.GetDirectoryName(p.MainModule.FileName).TrimEnd('\\').Equals(root, StringComparison.OrdinalIgnoreCase)) {
-                    MessageBox.Show(this, "RefBoard şu an açık. Kapatıp tekrar \"Kur\"a bas.", "RefBoard"); return;
+                    MessageBox.Show(this, "RefBoard şu an açık. Kapatıp tekrar dene.", "RefBoard"); return;
                 }
             } catch { }
         }
-        install.Enabled = change.Enabled = folder.Enabled = desktop.Enabled = importData.Enabled = false;
-        bool wantDesktop = desktop.Checked, wantImport = importData.Visible && importData.Checked;
+        install.Enabled = change.Enabled = desktop.Enabled = false;
+        install.Text = "Kuruluyor…";
+        bar.Visible = true;
+        bool wantDesktop = desktop.Checked;
         new Thread(() => {
             try {
-                Run(wantDesktop, wantImport);
-                BeginInvoke(new Action(() => { install.Visible = false; open.Visible = true; open.Focus(); }));
+                Run(wantDesktop);
+                BeginInvoke(new Action(() => {
+                    // done: start RefBoard and get out of the way
+                    try { Process.Start(new ProcessStartInfo(Path.Combine(root, "RefBoard.exe")) { WorkingDirectory = root }); } catch { }
+                    var t = new System.Windows.Forms.Timer { Interval = 900 };
+                    t.Tick += (s, e) => { t.Stop(); Close(); };
+                    t.Start();
+                }));
             } catch (Exception ex) {
                 Ui("Hata: " + ex.Message, -1);
-                BeginInvoke(new Action(() => { install.Enabled = change.Enabled = folder.Enabled = true; install.Text = "Tekrar dene"; }));
+                BeginInvoke(new Action(() => { install.Enabled = change.Enabled = true; install.Text = "Tekrar dene"; }));
             }
         }) { IsBackground = true }.Start();
     }
 
-    // Unattended install: RefBoard-Setup.exe --silent [--dir <folder>] [--no-desktop] [--import]
-    public int RunSilent(string dir, bool wantDesktop, bool wantImport) {
-        root = (string.IsNullOrEmpty(dir) ? folder.Text : dir).Trim().TrimEnd('\\');
-        try { Run(wantDesktop, wantImport && legacyData != ""); return 0; }
+    // Unattended install: RefBoard-Setup.exe --silent [--dir <folder>] [--no-desktop] [--log <file>]
+    public int RunSilent(string dir, bool wantDesktop) {
+        if (!string.IsNullOrEmpty(dir)) SetFolder(dir);
+        try { Run(wantDesktop); return 0; }
         catch (Exception ex) { Ui("Hata: " + ex.Message, -1); return 1; }
     }
 
-    void Run(bool wantDesktop, bool wantImport) {
-        Ui("Sürüm bilgisi alınıyor…", 0.01);
+    void Run(bool wantDesktop) {
+        Ui("Sürüm bilgisi alınıyor…", 0.02);
         var latest = Json(Encoding.UTF8.GetString(Fetch(feed)));
         string ver = (string)latest["version"];
         var app = (Dictionary<string, object>)latest["app"];
@@ -181,25 +293,23 @@ class SetupForm : Form {
         if (!File.Exists(Path.Combine(appDir, ".complete"))) total += Convert.ToInt64(app["size"]);
         if (!File.Exists(Path.Combine(rtDir, ".complete"))) total += Convert.ToInt64(rt["size"]);
         long done = 0;
-        foreach (var part in new[] { Tuple.Create(app, appDir, "RefBoard " + ver), Tuple.Create(rt, rtDir, "Python ve bileşenler") }) {
+        foreach (var part in new[] { Tuple.Create(app, appDir, "RefBoard " + ver), Tuple.Create(rt, rtDir, "Bileşenler") }) {
             if (File.Exists(Path.Combine(part.Item2, ".complete"))) continue;
             string file = (string)part.Item1["file"];
             string zip = Path.Combine(dl, file);
             long size = Convert.ToInt64(part.Item1["size"]);
             long baseDone = done;
             Download(Join(feed, file), zip, (string)part.Item1["sha256"], n =>
-                Ui(part.Item3 + " indiriliyor… " + ((baseDone + n) / 1048576) + " / " + (Math.Max(total, 1) / 1048576) + " MB",
-                   0.02 + 0.78 * (baseDone + n) / Math.Max(total, 1)));
+                Ui(part.Item3 + " indiriliyor… " + ((baseDone + n) / 1048576) + " / " + Math.Max(1, total / 1048576) + " MB",
+                   0.04 + 0.80 * (baseDone + n) / Math.Max(total, 1)));
             done += size;
-            Ui(part.Item3 + " açılıyor…", -1);
+            Ui(part.Item3 + " yerleştiriliyor…", -1);
             Extract(zip, part.Item2);
             File.Delete(zip);
         }
 
-        Ui("Uygulama dosyaları yerleştiriliyor…", 0.82);
-        string shell = Path.Combine(appDir, "shell");
-        foreach (string f in Directory.GetFiles(shell)) File.Copy(f, Path.Combine(root, Path.GetFileName(f)), true);
-
+        Ui("Son dokunuşlar…", 0.9);
+        foreach (string f in Directory.GetFiles(Path.Combine(appDir, "shell"))) File.Copy(f, Path.Combine(root, Path.GetFileName(f)), true);
         var cur = new StringBuilder();
         cur.Append("version=" + ver + "\n");
         cur.Append("sequence=" + latest["sequence"] + "\n");
@@ -207,19 +317,12 @@ class SetupForm : Form {
         cur.Append("runtime=runtime\\" + rt["id"] + "\n");
         File.WriteAllText(Path.Combine(root, "current.txt"), cur.ToString(), new UTF8Encoding(false));
         try { File.Delete(Path.Combine(root, "updates", "pending.txt")); } catch { }
-
-        string data = Path.Combine(root, "data");
-        if (wantImport && !Directory.Exists(Path.Combine(data, "projects"))) {
-            Ui("Panoların ve görsellerin kopyalanıyor…", 0.85);
-            CopyDir(legacyData, data, 0.85, 0.97);
-        }
-        Directory.CreateDirectory(data);
+        Directory.CreateDirectory(Path.Combine(root, "data"));
 
         if (Environment.GetEnvironmentVariable("REFBOARD_SETUP_SANDBOX") == "1") {  // tests: leave the PC untouched
             Ui("Kuruldu (deneme): RefBoard " + ver + " → " + root, 1.0);
             return;
         }
-        Ui("Kısayollar ve kaldırma kaydı oluşturuluyor…", 0.97);
         string exe = Path.Combine(root, "RefBoard.exe");
         Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "RefBoard.lnk"), exe, root);
         if (wantDesktop) Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RefBoard.lnk"), exe, root);
@@ -236,7 +339,7 @@ class SetupForm : Form {
         Directory.CreateDirectory(Path.Combine(LocalApp, "RefBoard"));
         File.WriteAllText(Path.Combine(LocalApp, "RefBoard", "install.json"),
             "{\"root\": " + new JavaScriptSerializer().Serialize(root) + "}", new UTF8Encoding(false));
-        Ui("Kuruldu: RefBoard " + ver + " → " + root, 1.0);
+        Ui("Kuruldu. RefBoard açılıyor…", 1.0);
     }
 
     // ---------- helpers ----------
@@ -282,7 +385,7 @@ class SetupForm : Form {
             sha.TransformFinalBlock(buf, 0, 0);
             progress(n);
             string hex = BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
-            if (hex != sha256.ToLowerInvariant()) throw new Exception(Path.GetFileName(dest) + " bozuk indi (sha256 tutmadı); tekrar dene.");
+            if (hex != sha256.ToLowerInvariant()) throw new Exception(Path.GetFileName(dest) + " bozuk indi; tekrar dene.");
         }
         if (File.Exists(dest)) File.Delete(dest);
         File.Move(tmp, dest);
@@ -295,22 +398,6 @@ class SetupForm : Form {
         File.WriteAllText(Path.Combine(tmp, ".complete"), "ok");
         if (Directory.Exists(dest)) Directory.Delete(dest, true);
         Directory.Move(tmp, dest);
-    }
-
-    void CopyDir(string src, string dst, double from, double to) {
-        var files = Directory.GetFiles(src, "*", SearchOption.AllDirectories);
-        int i = 0;
-        foreach (string f in files) {
-            i++;
-            string rel = f.Substring(src.TrimEnd('\\').Length + 1);
-            if (rel.StartsWith("webview2_profile", StringComparison.OrdinalIgnoreCase) ||
-                rel.Equals("runtime.json", StringComparison.OrdinalIgnoreCase) ||
-                rel.Equals("AGENT_GUIDE.md", StringComparison.OrdinalIgnoreCase)) continue;
-            string t = Path.Combine(dst, rel);
-            Directory.CreateDirectory(Path.GetDirectoryName(t));
-            File.Copy(f, t, true);
-            if (i % 25 == 0) Ui("Panoların ve görsellerin kopyalanıyor… " + i + " / " + files.Length, from + (to - from) * i / files.Length);
-        }
     }
 
     static void Shortcut(string lnk, string target, string workDir) {
@@ -334,14 +421,15 @@ static class Program {
         ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072; // TLS 1.2 for GitHub
         string feed = Environment.GetEnvironmentVariable("REFBOARD_FEED");
         for (int i = 0; i < args.Length - 1; i++) if (args[i] == "--feed") feed = args[i + 1];
+        if (string.IsNullOrEmpty(feed)) feed = "https://github.com/krstalacam/RefBoard/releases/download/feed/latest.json";
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        var form = new SetupForm(string.IsNullOrEmpty(feed) ? "https://github.com/krstalacam/RefBoard/releases/download/feed/latest.json" : feed);
+        var form = new SetupForm(feed);
         if (Array.IndexOf(args, "--silent") >= 0) {
             string dir = null, log = null;
             for (int i = 0; i < args.Length - 1; i++) { if (args[i] == "--dir") dir = args[i + 1]; if (args[i] == "--log") log = args[i + 1]; }
             form.SilentLog = log ?? Path.Combine(Path.GetTempPath(), "RefBoard-Setup.log");
-            Environment.Exit(form.RunSilent(dir, Array.IndexOf(args, "--no-desktop") < 0, Array.IndexOf(args, "--import") >= 0));
+            Environment.Exit(form.RunSilent(dir, Array.IndexOf(args, "--no-desktop") < 0));
         }
         Application.Run(form);
     }
