@@ -549,11 +549,12 @@ kbd {
   grid-auto-rows: 112px;
   gap: 8px;
   align-content: start;
+  scrollbar-gutter: stable;  /* the scrollbar's lane is always reserved, so nothing moves when it comes or goes */
 }
 .asset-grid::-webkit-scrollbar { width: 5px; }
-/* While a card is dragged the scrollbar is swapped for equal padding: a native scrollbar gets no
+/* While a card is dragged the scrollbar is hidden (its lane stays reserved): a native scrollbar gets no
    dragover events, so crossing it showed the "no drop" cursor between the library and the board. */
-body.asset-dragging .asset-grid { overflow-y: hidden; padding-right: 9px; }
+body.asset-dragging .asset-grid { overflow-y: hidden; }
 .asset-grid::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
 .asset-grid.sb-active::-webkit-scrollbar-thumb { background: var(--border-strong); }
 
@@ -1468,22 +1469,24 @@ body.asset-dragging .asset-grid { overflow-y: hidden; padding-right: 9px; }
 }
 
 /* --- ABOUT --- */
-.about-card { width: min(460px, 92vw); }
-.about-body { display: flex; flex-direction: column; gap: 16px; }
+.about-card { width: min(480px, 92vw); }
+.about-body { display: flex; flex-direction: column; gap: 18px; }
 .about-head { display: flex; align-items: center; gap: 14px; }
-.about-logo { width: 48px; height: 48px; border-radius: 12px; }
-.about-name { font-size: 18px; font-weight: 700; }
-.about-version { font-size: 12.5px; color: var(--text-muted); margin-top: 2px; }
-.about-update { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: 10px; border: 1px solid var(--border); background: rgba(255, 255, 255, 0.03); }
-.about-update-text { flex: 1; font-size: 13px; }
-.about-btn { white-space: nowrap; }
+.about-logo { width: 52px; height: 52px; border-radius: 12px; flex-shrink: 0; }
+.about-head-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.about-name { font-size: 18px; font-weight: 700; line-height: 1.1; }
+.about-version { font-size: 12.5px; font-weight: 500; color: var(--text-muted); margin-left: 4px; }
+.about-update { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-muted); min-width: 0; }
+.about-update-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.about-btn { white-space: nowrap; flex-shrink: 0; }
 .about-btn.hidden { display: none; }
+.about-btn-sm { padding: 4px 12px; font-size: 12px; min-height: 0; height: auto; }
+.about-update .agent-dot { margin: 0; flex-shrink: 0; }
 .agent-dot.ok { background: #4ade80; }
 .agent-dot.warn { background: #fbbf24; }
-.about-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 12px; }
-.about-facts dt { color: var(--text-muted); }
-.about-facts dd { margin: 0; word-break: break-all; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
-.about-link { font-size: 12px; color: var(--text-muted); text-decoration: none; }
-.about-link:hover { color: var(--text); text-decoration: underline; }
+.about-facts { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; border-top: 1px solid var(--border); }
+.about-fact { display: flex; align-items: center; gap: 12px; min-height: 26px; font-size: 12px; }
+.about-fact-label { width: 52px; flex-shrink: 0; color: var(--text-muted); }
+.about-fact-value { flex: 1; min-width: 0; word-break: break-all; font-family: ui-monospace, Consolas, monospace; font-size: 11.5px; }
 #aboutMenuDot.hidden { display: none; }
 #aboutMenuDot { margin-left: auto; }

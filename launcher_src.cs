@@ -438,8 +438,49 @@ class RefBoardForm : Form {
         this.BeginInvoke(new Action(() => this.Close()));
     }
 
+    // "Hakkında → Taşı": pick the new folder, then hand over to a %TEMP% copy of this launcher (this exe can't move
+    // its own folder while it runs). The window closes normally first, so pending edits are saved.
+    private string moveTo = null, moveHelper = null;
+    private void StartMove() {
+        if (!Install.IsInstalled(baseDir)) return;
+        string from = baseDir.TrimEnd('\\');
+        string start = Path.GetDirectoryName(from);
+        string p = ModernFolderPicker.Pick(this.Handle, start, "RefBoard'u taşıyacağın yeri seç");
+        if (string.IsNullOrEmpty(p)) return;
+        string to = Path.GetFileName(p.TrimEnd('\\')).Equals("RefBoard", StringComparison.OrdinalIgnoreCase) ? p.TrimEnd('\\') : Path.Combine(p, "RefBoard");
+        string why = null;
+        if (string.Equals(to, from, StringComparison.OrdinalIgnoreCase)) why = "RefBoard zaten bu klasörde.";
+        else if (to.StartsWith(from + "\\", StringComparison.OrdinalIgnoreCase)) why = "RefBoard kendi klasörünün içine taşınamaz.";
+        else if (Directory.Exists(to) && Directory.EnumerateFileSystemEntries(to).GetEnumerator().MoveNext()) why = "Bu klasör boş değil:\n" + to;
+        if (why != null) { MessageBox.Show(this, why, "RefBoard", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+        if (MessageBox.Show(this, "RefBoard panoların ve görsellerinle birlikte şuraya taşınacak:\n\n" + to +
+                "\n\nRefBoard kapanıp yeni yerinde yeniden açılacak.", "RefBoard'u taşı",
+                MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+        try {
+            string tmp = Path.Combine(Path.GetTempPath(), "refboard-move-" + Guid.NewGuid().ToString("N").Substring(0, 8));
+            Directory.CreateDirectory(tmp);
+            foreach (string f in Directory.GetFiles(from)) {
+                string n = Path.GetFileName(f);
+                if (n.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || n.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) || n.EndsWith(".ico", StringComparison.OrdinalIgnoreCase))
+                    File.Copy(f, Path.Combine(tmp, n), true);
+            }
+            moveTo = to; moveHelper = tmp;
+        } catch (Exception ex) {
+            MessageBox.Show(this, "Taşıma başlatılamadı: " + ex.Message, "RefBoard");
+            return;
+        }
+        this.Close();
+    }
+
     private void OnFormClosed(object sender, FormClosedEventArgs e) {
         StopOwnedServer();
+        if (moveTo != null) {
+            try {
+                Process.Start(new ProcessStartInfo(Path.Combine(moveHelper, "RefBoard.exe"),
+                    "--move \"" + baseDir.TrimEnd('\\') + "\" \"" + moveTo + "\" --cleanup \"" + moveHelper + "\"") { WorkingDirectory = moveHelper });
+            } catch { }
+            return;
+        }
         if (restartForUpdate) {
             try { Process.Start(Application.ExecutablePath, "--after-update"); } catch { }
         }
@@ -494,6 +535,10 @@ class RefBoardForm : Form {
                 this.Close(); // normal close (pending edits are saved), then restart into the update screen
                 return;
             }
+            if (msg == "move_install") {
+                StartMove();
+                return;
+            }
             if (msg == "toggle_fullscreen") {
                 ToggleFullscreen();
                 return;
@@ -519,6 +564,14 @@ static class Program {
         bool afterUpdate = Array.IndexOf(args, "--after-update") >= 0;
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
+        if (Array.IndexOf(args, "--move") >= 0) {  // "Hakkında → Taşı" helper, runs from %TEMP%
+            MoveScreen.Main2(args);
+            return;
+        }
+        if (Array.IndexOf(args, "--setup") >= 0) {  // first-time install window (started by get-refboard.ps1)
+            Environment.ExitCode = SetupForm.Main2(args);
+            return;
+        }
         // One window only: a second launch brings the open window to the front instead.
         bool createdNew;
         // The source-folder copy (development) has its own lock, so it opens next to an installed RefBoard.

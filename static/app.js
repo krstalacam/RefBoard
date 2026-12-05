@@ -787,6 +787,13 @@
     try {
       const h = await api("/api/health");
       state.defaultExportDir = h.default_export_dir || "";
+      if (h.moved_from) {
+        const saved = localStorage.getItem("refboard_export_dir") || "";
+        const from = h.moved_from.replace(/[\\/]+$/, "");
+        if (saved.toLowerCase().startsWith(from.toLowerCase() + "\\")) {
+          localStorage.setItem("refboard_export_dir", h.home + saved.slice(from.length));
+        }
+      }
     } catch (_) {}
   }
 
@@ -3518,7 +3525,8 @@
 
   // ---- About window: version, update state, where things live ----
   function renderAbout(u) {
-    $("aboutVersion").textContent = u.installed ? `Sürüm ${u.version}` : `Sürüm ${u.version} · kaynak klasörden çalışıyor`;
+    $("aboutVersion").textContent = u.installed ? u.version : `${u.version} · kaynak klasör`;
+    $("btnAboutMove").classList.toggle("hidden", !(u.installed && window.chrome && window.chrome.webview));
     $("aboutHome").textContent = u.home || "";
     $("aboutServer").textContent = location.origin;
     const dot = $("aboutUpdateDot"), text = $("aboutUpdateText"), btn = $("btnAboutUpdate");
@@ -3561,6 +3569,8 @@
     }, 1500);
   }
   $("btnOpenAboutModal").onclick = () => openAboutModal();
+  // Moving needs the app closed: the desktop window asks for the folder, closes, moves and reopens RefBoard.
+  $("btnAboutMove").onclick = () => window.chrome?.webview?.postMessage("move_install");
   $("btnAboutUpdate").onclick = async () => {
     const btn = $("btnAboutUpdate");
     if (btn.dataset.act === "apply") { $("updatePill").click(); return; }

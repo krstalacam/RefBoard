@@ -16,6 +16,57 @@ using System.Windows.Forms;
 using Microsoft.Win32;
 
 static class Install {
+    const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RefBoard";
+
+    // Start menu (+ desktop) shortcut, "Uygulamalar" entry and %LOCALAPPDATA%\RefBoard\install.json for <root>.
+    public static void Register(string root, bool desktop) {
+        if (Environment.GetEnvironmentVariable("REFBOARD_SETUP_SANDBOX") == "1") return;  // tests: leave the PC untouched
+        string exe = Path.Combine(root, "RefBoard.exe");
+        Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "RefBoard.lnk"), exe, root);
+        if (desktop) Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RefBoard.lnk"), exe, root);
+        string ver = Get(ReadKv(Path.Combine(root, "current.txt")), "version");
+        using (var k = Registry.CurrentUser.CreateSubKey(UninstallKey)) {
+            k.SetValue("DisplayName", "RefBoard");
+            if (ver != "") k.SetValue("DisplayVersion", ver);
+            k.SetValue("Publisher", "RefBoard");
+            k.SetValue("DisplayIcon", exe + ",0");
+            k.SetValue("InstallLocation", root);
+            k.SetValue("UninstallString", "\"" + exe + "\" --uninstall");
+            k.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+        }
+        string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        Directory.CreateDirectory(Path.Combine(local, "RefBoard"));
+        File.WriteAllText(Path.Combine(local, "RefBoard", "install.json"),
+            "{\"root\": \"" + root.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"}", new UTF8Encoding(false));
+    }
+
+    static void Shortcut(string lnk, string target, string workDir) {
+        Type t = Type.GetTypeFromProgID("WScript.Shell");
+        object sh = Activator.CreateInstance(t);
+        object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
+        Type st = sc.GetType();
+        st.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { target });
+        st.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { workDir });
+        st.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { target + ",0" });
+        st.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { "RefBoard" });
+        st.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
+        System.Runtime.InteropServices.Marshal.FinalReleaseComObject(sc);
+        System.Runtime.InteropServices.Marshal.FinalReleaseComObject(sh);
+    }
+
+    // A throw-away %TEMP%\<prefix>… copy of the launcher removes itself after this process has exited.
+    public static void RemoveTempCopy(string dir, string prefix) {
+        if (string.IsNullOrEmpty(dir)) return;
+        try {
+            dir = Path.GetFullPath(dir).TrimEnd('\\');
+            string temp = Path.GetFullPath(Path.GetTempPath()).TrimEnd('\\');
+            if (!dir.StartsWith(temp + "\\", StringComparison.OrdinalIgnoreCase) || !Path.GetFileName(dir).StartsWith(prefix)) return;
+            Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 4 127.0.0.1 >nul & rmdir /s /q \"" + dir + "\"") {
+                CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, UseShellExecute = false });
+        } catch { }
+    }
+
     // Installed when current.txt sits next to the exe; otherwise a source folder (server.py beside the exe).
     public static bool IsInstalled(string root) { return File.Exists(Path.Combine(root, "current.txt")); }
 
@@ -101,16 +152,15 @@ class SlimBar : Control {
 
 // The screen shown while a downloaded update is switched in. Reads nothing from the network:
 // the server already downloaded and verified everything into app\<ver> and runtime\<id>.
-class UpdateScreen : Form {
-    readonly string root;
+// Small borderless status window (rounded on Windows 11): logo, title, one line of progress text, a slim bar.
+// Used for "RefBoard güncelleniyor" and "RefBoard taşınıyor"; Work() runs on a background thread once shown.
+class StatusScreen : Form {
     readonly Label step;
     readonly SlimBar bar;
-    public bool LauncherReplaced;
     static readonly Color Bg = Color.FromArgb(17, 19, 26), Edge = Color.FromArgb(44, 48, 62), Muted = Color.FromArgb(150, 156, 174);
 
-    public UpdateScreen(string root) {
-        this.root = root;
-        Text = "RefBoard güncelleniyor";
+    public StatusScreen(string iconDir, string title, string note) {
+        Text = title;
         FormBorderStyle = FormBorderStyle.None;  // own frame: rounded (Windows 11), no sharp system chrome
         StartPosition = FormStartPosition.CenterScreen;
         ClientSize = new Size(460, 176);
@@ -120,19 +170,21 @@ class UpdateScreen : Form {
         DoubleBuffered = true;
         TopMost = true;
         ShowInTaskbar = true;
-        string ico = Path.Combine(root, "RefBoard.ico");
+        string ico = Path.Combine(iconDir, "RefBoard.ico");
         try { if (File.Exists(ico)) Icon = new Icon(ico); } catch { }
 
-        var logo = new PictureBox { Location = new Point(30, 30), Size = new Size(52, 52), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg, Image = LoadLogo(ico) };
-        var title = new Label { Text = "RefBoard güncelleniyor", Font = new Font("Segoe UI Semibold", 15f), AutoSize = true, Location = new Point(98, 30), BackColor = Bg };
+        var logo = new PictureBox { Location = new Point(30, 30), Size = new Size(52, 52), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg, Image = Theme.LoadLogo(ico) };
+        var head = new Label { Text = title, Font = new Font("Segoe UI Semibold", 15f), AutoSize = true, Location = new Point(98, 30), BackColor = Bg };
         step = new Label { Text = "Hazırlanıyor…", AutoSize = false, AutoEllipsis = true, Size = new Size(330, 22), Location = new Point(100, 62), ForeColor = Muted, BackColor = Bg };
         bar = new SlimBar { Location = new Point(30, 112), Size = new Size(400, 6) };
-        var note = new Label { Text = "Panoların ve görsellerin olduğu gibi kalır.", Font = new Font("Segoe UI", 8.75f), AutoSize = true, Location = new Point(28, 132), ForeColor = Color.FromArgb(110, 116, 134), BackColor = Bg };
-        Controls.Add(logo); Controls.Add(title); Controls.Add(step); Controls.Add(bar); Controls.Add(note);
+        var foot = new Label { Text = note, Font = new Font("Segoe UI", 8.75f), AutoSize = true, Location = new Point(28, 132), ForeColor = Color.FromArgb(110, 116, 134), BackColor = Bg };
+        Controls.Add(logo); Controls.Add(head); Controls.Add(step); Controls.Add(bar); Controls.Add(foot);
         // borderless: drag anywhere to move it
         MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { Native.ReleaseCapture(); Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); } };
-        Shown += (s, e) => new Thread(Run) { IsBackground = true }.Start();
+        Shown += (s, e) => new Thread(Work) { IsBackground = true }.Start();
     }
+
+    protected virtual void Work() { }
 
     protected override void OnHandleCreated(EventArgs e) {
         base.OnHandleCreated(e);
@@ -146,24 +198,20 @@ class UpdateScreen : Form {
         using (var p = new Pen(Edge)) e.Graphics.DrawRectangle(p, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
     }
 
-    // The biggest frame of RefBoard.ico (PNG frames included, which Icon.ToBitmap cannot read).
-    static Image LoadLogo(string path) {
-        try {
-            byte[] ico = File.ReadAllBytes(path);
-            int count = BitConverter.ToUInt16(ico, 4), best = -1, bestW = 0;
-            for (int i = 0; i < count; i++) {
-                int w = ico[6 + i * 16]; if (w == 0) w = 256;
-                if (w > bestW) { bestW = w; best = i; }
-            }
-            int size = BitConverter.ToInt32(ico, 6 + best * 16 + 8), off = BitConverter.ToInt32(ico, 6 + best * 16 + 12);
-            if (ico[off] == 0x89 && ico[off + 1] == 0x50) return Image.FromStream(new MemoryStream(ico, off, size));
-            using (var s = new MemoryStream(ico)) return new Icon(s, bestW, bestW).ToBitmap();
-        } catch { return null; }
-    }
-
-    void Ui(string text, int pct) {
+    protected void Ui(string text, int pct) {
         try { BeginInvoke(new Action(() => { step.Text = text; bar.Value = Math.Max(bar.Value, Math.Min(100, pct) / 100.0); })); } catch { }
     }
+}
+
+class UpdateScreen : StatusScreen {
+    readonly string root;
+    public bool LauncherReplaced;
+
+    public UpdateScreen(string root) : base(root, "RefBoard güncelleniyor", "Panoların ve görsellerin olduğu gibi kalır.") {
+        this.root = root;
+    }
+
+    protected override void Work() { Run(); }
 
     void Run() {
         string curFile = Path.Combine(root, "current.txt");
@@ -301,6 +349,107 @@ class UpdateScreen : Form {
         var fa = new FileInfo(a); var fb = new FileInfo(b);
         if (fa.Length != fb.Length) return false;
         return File.ReadAllBytes(a).SequenceEqual(File.ReadAllBytes(b));
+    }
+}
+
+// "Hakkında → Taşı": runs from a %TEMP% copy of the launcher once RefBoard has closed, moves the whole install
+// folder (code, Python, panolar, görseller), points shortcuts / Apps entry / install.json at it and reopens RefBoard.
+class MoveScreen : StatusScreen {
+    readonly string from, to, tempDir;
+
+    public MoveScreen(string from, string to, string tempDir)
+        : base(AppDomain.CurrentDomain.BaseDirectory, "RefBoard taşınıyor", "Panoların ve görsellerin de birlikte taşınır.") {
+        this.from = from; this.to = to; this.tempDir = tempDir;
+    }
+
+    protected override void Work() {
+        string error = null;
+        bool moved = false;
+        try {
+            Ui("RefBoard'un kapanması bekleniyor…", 4);
+            WaitForCopiesToExit(from);
+            if (Directory.Exists(to)) {
+                if (Directory.EnumerateFileSystemEntries(to).Any()) throw new Exception("Hedef klasör boş değil: " + to);
+                Directory.Delete(to);
+            }
+            Directory.CreateDirectory(Path.GetDirectoryName(to));
+            if (string.Equals(Path.GetPathRoot(from), Path.GetPathRoot(to), StringComparison.OrdinalIgnoreCase)) {
+                Ui("Taşınıyor…", 40);
+                MoveWithRetry(from, to);
+            } else {
+                CopyTree(from, to);
+                Ui("Eski klasör siliniyor…", 92);
+                try { Directory.Delete(from, true); } catch { }  // whatever is still locked stays behind; the copy is complete
+            }
+            moved = true;
+            File.WriteAllText(Path.Combine(to, "data", "moved-from.txt"), from, new UTF8Encoding(false));
+            Ui("Kısayollar güncelleniyor…", 96);
+            Install.Register(to, File.Exists(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RefBoard.lnk")));
+            Ui("Taşındı. RefBoard açılıyor…", 100);
+        } catch (Exception ex) {
+            error = ex.Message;
+            if (!moved) {
+                // nothing changed yet (or a cross-drive copy failed): the old folder is still the install
+                try { if (Directory.Exists(to) && !string.Equals(from, to, StringComparison.OrdinalIgnoreCase) && Directory.Exists(from)) Directory.Delete(to, true); } catch { }
+            }
+        }
+        string root = moved ? to : from;
+        try {
+            BeginInvoke(new Action(() => {
+                if (error != null) MessageBox.Show(this, "RefBoard taşınamadı: " + error + (moved ? "" : "\nEski yerinde açılıyor."), "RefBoard");
+                try { Process.Start(new ProcessStartInfo(Path.Combine(root, "RefBoard.exe")) { WorkingDirectory = root }); } catch { }
+                Close();
+            }));
+        } catch { }
+        Install.RemoveTempCopy(tempDir, "refboard-move-");
+    }
+
+    static void WaitForCopiesToExit(string root) {
+        var until = DateTime.Now.AddSeconds(20);
+        while (true) {
+            var left = new List<Process>();
+            foreach (var p in Process.GetProcesses()) {
+                try { if (p.MainModule.FileName.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) left.Add(p); } catch { }
+            }
+            if (left.Count == 0) break;
+            if (DateTime.Now > until) { foreach (var p in left) { try { p.Kill(); } catch { } } Thread.Sleep(800); break; }
+            Thread.Sleep(300);
+        }
+        Thread.Sleep(500);  // WebView2 helpers let go of the profile a moment later
+    }
+
+    static void MoveWithRetry(string a, string b) {
+        for (int i = 0; ; i++) {
+            try { Directory.Move(a, b); return; }
+            catch (IOException) { if (i >= 20) throw; Thread.Sleep(500); }
+            catch (UnauthorizedAccessException) { if (i >= 20) throw; Thread.Sleep(500); }
+        }
+    }
+
+    void CopyTree(string src, string dst) {
+        var files = Directory.GetFiles(src, "*", SearchOption.AllDirectories);
+        long total = 0, done = 0;
+        foreach (var f in files) total += new FileInfo(f).Length;
+        foreach (var d in Directory.GetDirectories(src, "*", SearchOption.AllDirectories))
+            Directory.CreateDirectory(Path.Combine(dst, d.Substring(src.Length + 1)));
+        Directory.CreateDirectory(dst);
+        var last = DateTime.MinValue;
+        foreach (var f in files) {
+            File.Copy(f, Path.Combine(dst, f.Substring(src.Length + 1)), true);
+            done += new FileInfo(f).Length;
+            if ((DateTime.Now - last).TotalMilliseconds > 150) {
+                Ui("Kopyalanıyor…  " + (done / 1048576) + " / " + Math.Max(1, total / 1048576) + " MB", 5 + (int)(85 * done / Math.Max(1, total)));
+                last = DateTime.Now;
+            }
+        }
+    }
+
+    // RefBoard.exe --move "<from>" "<to>" --cleanup "<temp dir>"
+    public static void Main2(string[] args) {
+        int i = Array.IndexOf(args, "--move");
+        int c = Array.IndexOf(args, "--cleanup");
+        if (i < 0 || i + 2 >= args.Length) return;
+        Application.Run(new MoveScreen(args[i + 1].TrimEnd('\\'), args[i + 2].TrimEnd('\\'), c >= 0 && c + 1 < args.Length ? args[c + 1] : null));
     }
 }
 

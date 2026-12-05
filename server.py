@@ -1376,6 +1376,20 @@ def api_update_check():
     return {**UPDATER.status(), "home": str(HOME_DIR), "data_dir": str(DATA_DIR)}
 
 
+def _take_moved_from() -> str:
+    """Set by "Hakkında → Taşı": the folder RefBoard was moved from (read once, then removed)."""
+    f = DATA_DIR / "moved-from.txt"
+    try:
+        text = f.read_text(encoding="utf-8").strip()
+        f.unlink()
+        return text
+    except Exception:
+        return ""
+
+
+MOVED_FROM = _take_moved_from()
+
+
 @app.get("/api/health")
 def api_health():
     return {
@@ -1383,7 +1397,9 @@ def api_health():
         "app": "refboard",
         "version": UPDATER.current().get("version", "?"),
         "pid": os.getpid(),
+        "home": str(HOME_DIR),
         "default_export_dir": str(EXPORTS_DIR),
+        "moved_from": MOVED_FROM,
     }
 
 

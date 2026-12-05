@@ -425,21 +425,26 @@
       <div class="modal-body about-body">
         <div class="about-head">
           <img src="/favicon.ico" alt="" class="about-logo" />
-          <div>
-            <div class="about-name">RefBoard</div>
-            <div id="aboutVersion" class="about-version"></div>
+          <div class="about-head-text">
+            <div class="about-name">RefBoard <span id="aboutVersion" class="about-version"></span></div>
+            <div class="about-update">
+              <span id="aboutUpdateDot" class="agent-dot"></span>
+              <span id="aboutUpdateText" class="about-update-text"></span>
+            </div>
           </div>
-        </div>
-        <div class="about-update">
-          <span id="aboutUpdateDot" class="agent-dot"></span>
-          <span id="aboutUpdateText" class="about-update-text"></span>
           <button id="btnAboutUpdate" class="pill-btn pill-outline about-btn" type="button">Güncellemeleri denetle</button>
         </div>
-        <dl class="about-facts">
-          <dt>Konum</dt><dd id="aboutHome"></dd>
-          <dt>Sunucu</dt><dd id="aboutServer"></dd>
-        </dl>
-        <a class="about-link" href="https://github.com/krstalacam/RefBoard" target="_blank" rel="noopener">github.com/krstalacam/RefBoard</a>
+        <div class="about-facts">
+          <div class="about-fact">
+            <span class="about-fact-label">Konum</span>
+            <span id="aboutHome" class="about-fact-value"></span>
+            <button id="btnAboutMove" class="pill-btn pill-outline about-btn about-btn-sm hidden" type="button" title="RefBoard'u panoları ve görselleriyle birlikte başka bir klasöre taşı">Taşı…</button>
+          </div>
+          <div class="about-fact">
+            <span class="about-fact-label">Sunucu</span>
+            <span id="aboutServer" class="about-fact-value"></span>
+          </div>
+        </div>
       </div>
     </div>
   </div>

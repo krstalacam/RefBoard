@@ -5,14 +5,21 @@
 `refboard_cli.py` üzerinden düzenleyebilir.
 
 ## Kurulum (Windows)
-**cmd** ya da **PowerShell** aç, şu tek satırı yapıştır (ikisinde de aynı):
+**PowerShell:**
 ```powershell
-powershell -NoProfile -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1)))"
+irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex
 ```
-Kurulacak yeri sorar: **Enter** varsayılan klasöre kurar, **S** klasör seçme penceresini açar, ya da `D:\RefBoard`
-gibi bir yol yazabilirsin. İndirir, doğrular, kısayolları oluşturur ve RefBoard'u açar. Yönetici izni de Python da
-gerekmez (kurulumla gelir), indirilecek bir exe olmadığı için SmartScreen uyarısı da çıkmaz.
-Aynı komutu tekrar çalıştırmak onarım / yeniden kurulum yapar; panoların ve görsellerin kalır.
+**cmd:**
+```bat
+curl -sLO https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.cmd && get-refboard.cmd
+```
+Kurulum penceresi açılır (konsolu kapatabilirsin): klasörü seç (ör. `D:\RefBoard`), **Kur**'a bas. Bitince RefBoard
+kendiliğinden açılır. Yönetici izni de Python da gerekmez (kurulumla gelir); tarayıcıdan exe indirilmediği için
+SmartScreen uyarısı çıkmaz. Aynı komutu tekrar çalıştırmak onarım / yeniden kurulum yapar; panoların ve görsellerin kalır.
+
+Kurduktan sonra yerini değiştirmek için: **Menü → Hakkında → Konum → Taşı…** RefBoard kapanır, panoları ve
+görselleriyle birlikte yeni klasöre taşınır, kısayollar güncellenir ve yeniden açılır. Ajanların skill'leri yeni yolu
+RefBoard'un ilk açılışında kendiliğinden alır.
 
 RefBoard kendini otomatik günceller: yeni sürüm arka planda iner, altta **"Güncelleme hazır · Yeniden başlat"** çıkar.
 Basınca (ya da uygulamayı bir sonraki açışta) "RefBoard güncelleniyor" ekranı açılır; yeni sürüm açılmazsa önceki sürüme dönülür.

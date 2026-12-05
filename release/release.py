@@ -33,6 +33,10 @@ CSC = Path(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe")
 
 APP_FILES = ["server.py", "exporter.py", "pinterest_importer.py", "updater.py", "refboard_cli.py",
              "AGENT_GUIDE.md", "RefBoard.ico", "release/version.json"]
+LAUNCHER_SOURCES = ["launcher_src.cs", "launcher_install.cs", "launcher_setup.cs"]
+LAUNCHER_REFS = ["Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "System.Windows.Forms.dll",
+                 "System.Drawing.dll", "System.Core.dll", "System.Web.Extensions.dll", "System.IO.Compression.dll",
+                 "System.IO.Compression.FileSystem.dll"]
 SHELL_FILES = ["Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll", "RefBoard.ico"]
 
 
@@ -117,9 +121,7 @@ def build_app(version: str) -> Path:
     shell.mkdir()
     for f in SHELL_FILES:
         shutil.copy2(SRC / f, shell / f)
-    compile_cs(shell / "RefBoard.exe", [SRC / "launcher_src.cs", SRC / "launcher_install.cs"],
-               ["Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "System.Windows.Forms.dll",
-                "System.Drawing.dll", "System.Core.dll"], SRC / "RefBoard.ico")
+    compile_cs(shell / "RefBoard.exe", [SRC / f for f in LAUNCHER_SOURCES], LAUNCHER_REFS, SRC / "RefBoard.ico")
     out = FEED / f"refboard-app-{version}.zip"
     _zip_dir(stage, out)
     return out
