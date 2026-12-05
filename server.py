@@ -2178,9 +2178,8 @@ def _agent_now(project_id: str) -> Optional[dict]:
         doing = "panoyu inceliyor"
     else:
         doing = "çalışıyor"
-    last = LAST_AGENT_ACTION if LAST_AGENT_ACTION.get("project_id") == project_id else {}
-    return {"actor": a.get("actor", "agent"), "name": _agent_name(a.get("actor", "agent")), "doing": doing, "age": round(time.time() - a["t"], 1),
-            "last_summary": last.get("summary", "")}
+    return {"actor": a.get("actor", "agent"), "name": _agent_name(a.get("actor", "agent")), "doing": doing,
+            "age": round(time.time() - a["t"], 1)}
 
 
 @app.put("/api/projects/{project_id}/board")

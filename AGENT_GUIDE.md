@@ -85,4 +85,4 @@ below (anything else is rejected with the allowed list). Ids you set can be used
   (unchanged boards are not re-saved; only the newest 10 agent backups are kept). `backups`, `restore <id>`.
 - Never delete library assets or projects unless the user asks.
 - Other: `export-png out.png [--frame id]`, `export-folders [--target dir]`, `grayscale-all on|off`,
-  `--json` for machine output. REST: `POST /api/projects/{id}/actions` `{"actor","summary","actions":[…]}`.
+  `--json` for machine output. REST: `POST /api/projects/{id}/actions` `{"actor","actions":[…]}`.

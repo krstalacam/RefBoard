@@ -9,7 +9,7 @@ when it is not running.
   python refboard_cli.py projects
   python refboard_cli.py board -p baslangic
   python refboard_cli.py pin-search "zen garden" -n 8 --random
-  python refboard_cli.py batch ops.json -p baslangic --summary "Avlu yerleşimi"
+  python refboard_cli.py batch ops.json -p baslangic
   python refboard_cli.py snapshot preview.png -p baslangic
   python refboard_cli.py lint -p baslangic
 
@@ -406,7 +406,7 @@ def cmd_place(args):
     if args.frame:
         op["frame_id"] = args.frame
     _opt(op, args, "x", "y", "w", "h", "z")
-    _run_actions(args, [op], args.summary or f"Görsel eklendi: {args.asset_id}")
+    _run_actions(args, [op], f"Görsel eklendi: {args.asset_id}")
 
 
 def cmd_move(args):
@@ -414,7 +414,7 @@ def cmd_move(args):
     if args.frame:
         op["frame_id"] = args.frame
     _opt(op, args, "x", "y", "dx", "dy")
-    _run_actions(args, [op], args.summary or f"{len(args.item_ids)} görsel taşındı")
+    _run_actions(args, [op], f"{len(args.item_ids)} görsel taşındı")
 
 
 def cmd_update_item(args):
@@ -424,12 +424,12 @@ def cmd_update_item(args):
             op[key] = True
         if getattr(args, "no_" + flag):
             op[key] = False
-    _run_actions(args, [op], args.summary or f"Görsel güncellendi: {args.item_id}")
+    _run_actions(args, [op], f"Görsel güncellendi: {args.item_id}")
 
 
 def cmd_delete_items(args):
     _run_actions(args, [{"type": "delete_items", "item_ids": args.item_ids}],
-                 args.summary or f"{len(args.item_ids)} görsel kaldırıldı")
+                 f"{len(args.item_ids)} görsel kaldırıldı")
 
 
 def cmd_pack(args):
@@ -437,7 +437,7 @@ def cmd_pack(args):
     if args.fit:
         op["fit"] = True
     _run_actions(args, [op],
-                 args.summary or f"Çerçeve dizildi: {args.frame_id}")
+                 f"Çerçeve dizildi: {args.frame_id}")
 
 
 def cmd_frame_add(args):
@@ -501,7 +501,7 @@ def cmd_batch(args):
         _die(f"Batch JSON geçersiz: {e}")
     if not isinstance(payload, list) or not payload:
         _die('Batch dosyası boş olmayan bir JSON dizisi olmalı: [ {"type": "create_frame", ...}, ... ]')
-    _run_actions(args, payload, args.summary or f"Toplu işlem ({len(payload)})")
+    _run_actions(args, payload, f"Toplu işlem ({len(payload)})")
 
 
 def cmd_project_create(args):
@@ -840,7 +840,6 @@ def main():
     s.add_argument("--note")
     s.add_argument("--primary", action="store_true")
     s.add_argument("--no-pack", action="store_true")
-    s.add_argument("--summary")
 
     s = add("move", cmd_move)
     s.add_argument("item_ids", nargs="+")
@@ -848,7 +847,6 @@ def main():
     for k in ("x", "y", "dx", "dy"):
         s.add_argument(f"--{k}", type=int)
     s.add_argument("--no-pack", action="store_true")
-    s.add_argument("--summary")
 
     s = add("update-item", cmd_update_item)
     s.add_argument("item_id")
@@ -859,15 +857,12 @@ def main():
     for flag in ("primary", "grayscale", "flip-x"):
         s.add_argument(f"--{flag}", action="store_true")
         s.add_argument(f"--no-{flag}", action="store_true")
-    s.add_argument("--summary")
 
     s = add("delete-items", cmd_delete_items, "Görselleri panodan kaldır (kütüphanede kalır)")
     s.add_argument("item_ids", nargs="+")
-    s.add_argument("--summary")
     s = add("pack", cmd_pack, "Çerçeveyi diz (--fit: görselleri çerçeveyi dolduracak boyuta getir)")
     s.add_argument("frame_id")
     s.add_argument("--fit", action="store_true")
-    s.add_argument("--summary")
 
     s = add("frame-add", cmd_frame_add, "Çerçeve ekle (x/y verilmezse mevcutların sağına)")
     s.add_argument("title")
@@ -914,7 +909,6 @@ def main():
     s.add_argument("arrow_id")
     s = add("batch", cmd_batch, "JSON işlem listesi (tek geri alma adımı)")
     s.add_argument("file", help="JSON dosyası, satır içi JSON dizisi ya da stdin için '-'")
-    s.add_argument("--summary")
 
     s = add("pin", cmd_pin, "Tek pin(ler): pinterest.com/pin/…, pin.it/…, i.pinimg.com/…")
     s.add_argument("urls", nargs="+")
