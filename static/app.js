@@ -718,7 +718,7 @@
     if (!b) return;
     if (!a) { b.classList.add("hidden"); return; }
     const who = a.name || "Ajan";
-    $("agentBannerText").textContent = `${who} ${a.doing}…` + (a.last_summary ? ` · ${a.last_summary}` : "");
+    $("agentBannerText").textContent = `${who} ${a.doing}…`;
     b.classList.remove("hidden");
   }
 
@@ -3544,14 +3544,13 @@
         msg = "Denetleniyor…";
       } else if (u.state === "error") {
         msg = `Denetlenemedi: ${u.error || "bağlantı yok"}`; cls = "warn";
-      } else if (u.state === "uptodate") {
-        msg = "Güncel"; cls = "ok";
-      } else {
-        msg = u.checked_at ? "Güncel" : "Henüz denetlenmedi"; cls = u.checked_at ? "ok" : "";
-      }
+      } else if (u.state !== "uptodate" && !u.checked_at) {
+        msg = "Henüz denetlenmedi";
+      }   // up to date: no status line, the button is enough
     }
     dot.className = `agent-dot ${cls}`;
     text.textContent = msg;
+    text.parentElement.classList.toggle("hidden", !msg);
     btn.textContent = label;
     btn.dataset.act = act;
     btn.disabled = u.state === "checking" || u.state === "downloading";

@@ -1477,6 +1477,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .about-name { font-size: 18px; font-weight: 700; line-height: 1.1; }
 .about-version { font-size: 12.5px; font-weight: 500; color: var(--text-muted); margin-left: 4px; }
 .about-update { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-muted); min-width: 0; }
+.about-update.hidden { display: none; }
 .about-update-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .about-btn { white-space: nowrap; flex-shrink: 0; }
 .about-btn.hidden { display: none; }
