@@ -125,7 +125,7 @@ class Updater:
         self._cleanup_old()
 
         def loop():
-            time.sleep(15)
+            time.sleep(2)
             while True:
                 try:
                     self.check(download=True)

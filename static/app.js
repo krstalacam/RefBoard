@@ -3835,7 +3835,10 @@
   let appVersion = "";
   let updateToastShown = false;
   let lastUpdate = null;
+  let updateFastTimer = null;
   async function refreshUpdate() {
+    clearTimeout(updateFastTimer);
+    updateFastTimer = null;
     let u;
     try { u = await api("/api/update/status"); } catch (_) { return; }
     lastUpdate = u;
@@ -3851,6 +3854,9 @@
     const ready = u.installed && u.state === "ready" && u.pending_version;
     pill.classList.toggle("hidden", !ready);
     if (ready) $("updatePillText").textContent = `Güncelleme hazır: ${u.pending_version}`;
+    if (u.installed && (u.state === "idle" || u.state === "checking" || u.state === "downloading")) {
+      updateFastTimer = setTimeout(refreshUpdate, 2500);
+    }
   }
   $("updatePill").addEventListener("click", () => {
     if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage("apply_update");
