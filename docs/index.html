@@ -42,12 +42,19 @@
     .copy .ok, .copy.done .cp { display: none; }
     .copy.done .ok { display: block; }
 
-    .shot { margin: 48px auto 0; border-radius: 12px; overflow: hidden; border: 1px solid var(--border);
-            box-shadow: 0 24px 70px rgba(0,0,0,0.5); }
-    .shot-sm { max-width: 560px; border: 0; box-shadow: none; }
-    .shot img { display: block; width: 100%; height: auto; }
+    .wrap-wide { max-width: 1240px; margin: 0 auto; padding: 0 24px; }
+    .gallery { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 56px; }
+    .gallery figure { margin: 0; }
+    .gallery a { display: block; border-radius: 10px; overflow: hidden; border: 1px solid var(--border);
+                 box-shadow: 0 18px 50px rgba(0,0,0,0.45); transition: transform .15s, border-color .15s; }
+    .gallery a:hover { transform: translateY(-2px); border-color: rgba(255,255,255,0.18); }
+    .gallery img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; object-position: center top; }
+    .gallery figcaption { color: var(--dim); font-size: 13px; text-align: center; margin-top: 10px; }
 
-    .agents { text-align: center; color: var(--muted); margin: 36px auto 0; padding-bottom: 64px; max-width: 620px; }
+    .agents { text-align: center; margin: 72px auto 0; padding-bottom: 80px; max-width: 640px; }
+    .agents h2 { font-size: 26px; font-weight: 650; margin: 0 0 10px; letter-spacing: -0.01em; }
+    .agents p { color: var(--muted); font-size: 16px; margin: 0; }
+    @media (max-width: 760px) { .gallery { grid-template-columns: 1fr; } }
 
   </style>
 </head>
@@ -71,12 +78,22 @@
       </div>
     </header>
 
-    <div class="shot"><img src="screenshot.png" alt="RefBoard ekranı" loading="lazy"></div>
+  </div>
 
-    <div class="shot shot-sm"><img src="import.png" alt="Pinterest'ten içe aktarma" loading="lazy"></div>
+  <div class="wrap-wide">
+    <div class="gallery">
+      <figure><a href="screenshot.png" target="_blank"><img src="screenshot.png" alt="RefBoard panosu"></a><figcaption>Pano</figcaption></figure>
+      <figure><a href="import.png" target="_blank"><img src="import.png" alt="Pinterest'ten içe aktarma"></a><figcaption>Pinterest'ten ekle</figcaption></figure>
+      <figure><a href="agent.png" target="_blank"><img src="agent.png" alt="Claude panoyu düzenliyor"></a><figcaption>Ajan çalışırken</figcaption></figure>
+    </div>
+  </div>
 
-    <p class="agents">Claude, Gemini gibi yapay zekâ ajanları da RefBoard'u kullanabilir: senin yerine görsel bulur, panoyu düzenler.</p>
-
+  <div class="wrap">
+    <section class="agents">
+      <h2>Yapay zekâ ajanlarınla kullan</h2>
+      <p>Claude, Gemini ve benzeri ajanlarla birlikte kullanabilirsin. RefBoard kendini ajanına skill olarak ekler;
+        ajan panoyu komut satırından (CLI) yönetir, ayrıca MCP sunucusu kurman gerekmez.</p>
+    </section>
   </div>
 
   <script>
