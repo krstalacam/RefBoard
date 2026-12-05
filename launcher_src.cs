@@ -21,6 +21,12 @@ static class Native {
     [DllImport("dwmapi.dll")]
     public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
+    [DllImport("user32.dll")]
+    public static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
     public static extern int SetCurrentProcessExplicitAppUserModelID(string AppID);
 
@@ -515,7 +521,9 @@ static class Program {
         Application.SetCompatibleTextRenderingDefault(false);
         // One window only: a second launch brings the open window to the front instead.
         bool createdNew;
-        using (var mutex = new Mutex(true, "Local\\RefBoard.Studio.SingleInstance" + (Environment.GetEnvironmentVariable("REFBOARD_INSTANCE") ?? ""), out createdNew)) {
+        // The source-folder copy (development) has its own lock, so it opens next to an installed RefBoard.
+        string instance = (Install.IsInstalled(root) ? "" : ".Dev") + (Environment.GetEnvironmentVariable("REFBOARD_INSTANCE") ?? "");
+        using (var mutex = new Mutex(true, "Local\\RefBoard.Studio.SingleInstance" + instance, out createdNew)) {
             if (!createdNew) {
                 // Restarted by ourselves (update): wait for the old process to finish exiting.
                 bool got = false;
@@ -548,6 +556,7 @@ static class Program {
         for (int attempt = 0; attempt < 20; attempt++) {
             foreach (Process p in Process.GetProcessesByName(me.ProcessName)) {
                 if (p.Id == me.Id) continue;
+                try { if (!string.Equals(p.MainModule.FileName, me.MainModule.FileName, StringComparison.OrdinalIgnoreCase)) continue; } catch { continue; }
                 IntPtr h = p.MainWindowHandle;
                 if (h == IntPtr.Zero) continue;
                 Native.ShowWindow(h, Native.IsIconic(h) ? 9 : 5); // SW_RESTORE : SW_SHOW

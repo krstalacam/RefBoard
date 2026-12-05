@@ -1,5 +1,5 @@
 # RefBoard kurulumu — tek komut (cmd'de de PowerShell'de de aynı satır):
-#   powershell -NoProfile -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex"
+#   powershell -NoProfile -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1)))"
 #
 # GitHub'daki "feed" sürümünden en yeni RefBoard'u indirir (gömülü Python dahil), sha256 ile doğrular,
 # seçilen klasöre kurar (yönetici izni gerekmez), kısayolları ve "Uygulamalar" kaydını oluşturur, RefBoard'u açar.

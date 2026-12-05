@@ -710,7 +710,7 @@
       }).catch(() => {});
     } catch (_) { /* body over the keepalive limit: nothing more we can do here */ }
   }
-  const ACTOR_NAMES = { user: "Sen", system: "Başlangıç", claude: "Claude Code", gemini: "Gemini CLI", antigravity: "Antigravity", codex: "Codex", kiro: "Kiro", cursor: "Cursor", windsurf: "Windsurf", agent: "Ajan" };
+  const ACTOR_NAMES = { user: "Sen", system: "Başlangıç", claude: "Claude", gemini: "Gemini", antigravity: "Antigravity", codex: "Codex", kiro: "Kiro", cursor: "Cursor", windsurf: "Windsurf", agent: "Ajan" };
   function actorName(a) { return ACTOR_NAMES[a] || a || "?"; }
 
   function showAgentBanner(a) {

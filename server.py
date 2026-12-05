@@ -999,7 +999,7 @@ LAST_AGENT_ACTION: dict[str, Any] = {}   # last board change made through /actio
 # connection — every CLI command is a separate request — so "activity" is all there is to show.
 AGENTS: dict[str, dict[str, Any]] = {}
 # The one list of display names: the activity list and the "Otomatik kurulu" chips both use it.
-AGENT_NAMES = {"claude": "Claude Code", "gemini": "Gemini CLI", "antigravity": "Antigravity", "codex": "Codex",
+AGENT_NAMES = {"claude": "Claude", "gemini": "Gemini", "antigravity": "Antigravity", "codex": "Codex",
                "kiro": "Kiro", "cursor": "Cursor", "windsurf": "Windsurf", "agent": "Ajan"}
 
 

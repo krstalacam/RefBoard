@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -75,42 +76,93 @@ static class Install {
     }
 }
 
+// Thin rounded progress bar with RefBoard's blue-violet gradient.
+class SlimBar : Control {
+    double value;
+    public double Value { get { return value; } set { this.value = Math.Max(0, Math.Min(1, value)); Invalidate(); } }
+    public SlimBar() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint, true); }
+    protected override void OnPaint(PaintEventArgs e) {
+        var g = e.Graphics; g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(Parent.BackColor);
+        using (var bg = new SolidBrush(Color.FromArgb(36, 40, 54))) Pill(g, bg, Width);
+        int w = (int)(Width * value);
+        if (w > 0)
+            using (var fg = new LinearGradientBrush(new Rectangle(0, 0, Width, Height), Color.FromArgb(59, 130, 246), Color.FromArgb(139, 92, 246), 0f))
+                Pill(g, fg, Math.Max(w, Height));
+    }
+    void Pill(Graphics g, Brush b, int w) {
+        using (var p = new GraphicsPath()) {
+            int r = Height;
+            p.AddArc(0, 0, r - 1, r - 1, 90, 180); p.AddArc(w - r, 0, r - 1, r - 1, 270, 180); p.CloseFigure();
+            g.FillPath(b, p);
+        }
+    }
+}
+
 // The screen shown while a downloaded update is switched in. Reads nothing from the network:
 // the server already downloaded and verified everything into app\<ver> and runtime\<id>.
 class UpdateScreen : Form {
     readonly string root;
     readonly Label step;
-    readonly ProgressBar bar;
+    readonly SlimBar bar;
     public bool LauncherReplaced;
+    static readonly Color Bg = Color.FromArgb(17, 19, 26), Edge = Color.FromArgb(44, 48, 62), Muted = Color.FromArgb(150, 156, 174);
 
     public UpdateScreen(string root) {
         this.root = root;
         Text = "RefBoard güncelleniyor";
-        FormBorderStyle = FormBorderStyle.FixedDialog;
-        ControlBox = false;
+        FormBorderStyle = FormBorderStyle.None;  // own frame: rounded (Windows 11), no sharp system chrome
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(440, 168);
-        BackColor = Color.FromArgb(17, 19, 26);
-        ForeColor = Color.FromArgb(230, 232, 240);
+        ClientSize = new Size(460, 176);
+        BackColor = Bg;
+        ForeColor = Color.FromArgb(232, 234, 242);
+        Font = new Font("Segoe UI", 9.5f);
+        DoubleBuffered = true;
         TopMost = true;
         ShowInTaskbar = true;
-        try { string ico = Path.Combine(root, "RefBoard.ico"); if (File.Exists(ico)) Icon = new Icon(ico); } catch { }
+        string ico = Path.Combine(root, "RefBoard.ico");
+        try { if (File.Exists(ico)) Icon = new Icon(ico); } catch { }
 
-        var title = new Label { Text = "RefBoard güncelleniyor", Font = new Font("Segoe UI Semibold", 14f), AutoSize = true, Location = new Point(26, 22) };
-        step = new Label { Text = "Hazırlanıyor…", Font = new Font("Segoe UI", 10f), AutoSize = false, Size = new Size(390, 22), Location = new Point(28, 64), ForeColor = Color.FromArgb(170, 176, 192) };
-        bar = new ProgressBar { Location = new Point(28, 96), Size = new Size(384, 8), Style = ProgressBarStyle.Continuous, Maximum = 100 };
-        var note = new Label { Text = "Panoların ve görsellerin olduğu gibi kalır.", Font = new Font("Segoe UI", 9f), AutoSize = true, Location = new Point(26, 124), ForeColor = Color.FromArgb(120, 126, 142) };
-        Controls.Add(title); Controls.Add(step); Controls.Add(bar); Controls.Add(note);
+        var logo = new PictureBox { Location = new Point(30, 30), Size = new Size(52, 52), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Bg, Image = LoadLogo(ico) };
+        var title = new Label { Text = "RefBoard güncelleniyor", Font = new Font("Segoe UI Semibold", 15f), AutoSize = true, Location = new Point(98, 30), BackColor = Bg };
+        step = new Label { Text = "Hazırlanıyor…", AutoSize = false, AutoEllipsis = true, Size = new Size(330, 22), Location = new Point(100, 62), ForeColor = Muted, BackColor = Bg };
+        bar = new SlimBar { Location = new Point(30, 112), Size = new Size(400, 6) };
+        var note = new Label { Text = "Panoların ve görsellerin olduğu gibi kalır.", Font = new Font("Segoe UI", 8.75f), AutoSize = true, Location = new Point(28, 132), ForeColor = Color.FromArgb(110, 116, 134), BackColor = Bg };
+        Controls.Add(logo); Controls.Add(title); Controls.Add(step); Controls.Add(bar); Controls.Add(note);
+        // borderless: drag anywhere to move it
+        MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { Native.ReleaseCapture(); Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); } };
         Shown += (s, e) => new Thread(Run) { IsBackground = true }.Start();
     }
 
     protected override void OnHandleCreated(EventArgs e) {
         base.OnHandleCreated(e);
         try { int dark = 1; Native.DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); } catch { }
+        try { int round = 2; Native.DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); } catch { }  // DWMWCP_ROUND
+        try { int edge = 0x003E302C; Native.DwmSetWindowAttribute(Handle, 34, ref edge, sizeof(int)); } catch { }  // border colour (BGR)
+    }
+
+    protected override void OnPaint(PaintEventArgs e) {
+        base.OnPaint(e);
+        using (var p = new Pen(Edge)) e.Graphics.DrawRectangle(p, 0, 0, ClientSize.Width - 1, ClientSize.Height - 1);
+    }
+
+    // The biggest frame of RefBoard.ico (PNG frames included, which Icon.ToBitmap cannot read).
+    static Image LoadLogo(string path) {
+        try {
+            byte[] ico = File.ReadAllBytes(path);
+            int count = BitConverter.ToUInt16(ico, 4), best = -1, bestW = 0;
+            for (int i = 0; i < count; i++) {
+                int w = ico[6 + i * 16]; if (w == 0) w = 256;
+                if (w > bestW) { bestW = w; best = i; }
+            }
+            int size = BitConverter.ToInt32(ico, 6 + best * 16 + 8), off = BitConverter.ToInt32(ico, 6 + best * 16 + 12);
+            if (ico[off] == 0x89 && ico[off + 1] == 0x50) return Image.FromStream(new MemoryStream(ico, off, size));
+            using (var s = new MemoryStream(ico)) return new Icon(s, bestW, bestW).ToBitmap();
+        } catch { return null; }
     }
 
     void Ui(string text, int pct) {
-        try { BeginInvoke(new Action(() => { step.Text = text; bar.Value = Math.Max(bar.Value, Math.Min(100, pct)); })); } catch { }
+        try { BeginInvoke(new Action(() => { step.Text = text; bar.Value = Math.Max(bar.Value, Math.Min(100, pct) / 100.0); })); } catch { }
     }
 
     void Run() {

@@ -7,7 +7,7 @@
 ## Kurulum (Windows)
 **cmd** ya da **PowerShell** aç, şu tek satırı yapıştır (ikisinde de aynı):
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex"
+powershell -NoProfile -c "& ([scriptblock]::Create((irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1)))"
 ```
 Kurulacak yeri sorar: **Enter** varsayılan klasöre kurar, **S** klasör seçme penceresini açar, ya da `D:\RefBoard`
 gibi bir yol yazabilirsin. İndirir, doğrular, kısayolları oluşturur ve RefBoard'u açar. Yönetici izni de Python da
@@ -34,7 +34,9 @@ Kaldırmak için: **Ayarlar → Uygulamalar → RefBoard → Kaldır** (verileri
 pip install -r release\requirements.txt
 python server.py            # http://127.0.0.1:8765
 ```
-`RefBoard.exe` (masaüstü penceresi) kaynak klasörde de çalışır: `launcher_src.cs` + `launcher_install.cs`.
+Masaüstü penceresiyle denemek için `start.bat`: kaynak klasördeki kodla açar. Python / JS / CSS değişikliklerinde
+derleme gerekmez (pencereyi kapatıp aç ya da `Ctrl+R`); `RefBoard.exe` yalnızca `launcher_*.cs` değişince kendiliğinden
+yeniden derlenir. Geliştirme kopyası kurulu RefBoard'un yanında aynı anda açılabilir, verileri ayrıdır.
 
 **Yeni sürüm yayınlamak:** `release.cmd --notes "Ne değişti"`. Sürümü artırır, gömülü Python + paketleri ve uygulama
 zip'ini derler, GitHub'daki `feed` sürümüne yükler ve commit + push yapar. İlk kurulum `get-refboard.ps1` ile olur
