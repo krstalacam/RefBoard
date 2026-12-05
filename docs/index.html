@@ -49,9 +49,14 @@
                  box-shadow: 0 18px 50px rgba(0,0,0,0.45); transition: transform .15s, border-color .15s; }
     .gallery a:hover { transform: translateY(-2px); border-color: rgba(255,255,255,0.18); }
     .gallery img { display: block; width: 100%; aspect-ratio: 3 / 2; object-fit: cover; object-position: center top; }
-    .gallery figcaption { color: var(--dim); font-size: 13px; text-align: center; margin-top: 10px; }
+    .gallery a { cursor: zoom-in; }
+    .lightbox { position: fixed; inset: 0; z-index: 50; display: none; place-items: center; padding: 32px;
+                background: rgba(5,6,9,0.86); backdrop-filter: blur(6px); cursor: zoom-out; }
+    .lightbox.open { display: grid; }
+    .lightbox img { max-width: 100%; max-height: 100%; border-radius: 10px; box-shadow: 0 30px 90px rgba(0,0,0,0.6); }
+    .agents .install { margin-top: 22px; }
 
-    .agents { text-align: center; margin: 72px auto 0; padding-bottom: 80px; max-width: 640px; }
+    .agents { text-align: center; margin: 72px auto 0; padding-bottom: 80px; max-width: 780px; }
     .agents h2 { font-size: 26px; font-weight: 650; margin: 0 0 10px; letter-spacing: -0.01em; }
     .agents p { color: var(--muted); font-size: 16px; margin: 0; }
     @media (max-width: 760px) { .gallery { grid-template-columns: 1fr; } }
@@ -71,7 +76,7 @@
 
       <div class="install">
         <code id="cmd">powershell -c "iex(irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1)"</code>
-        <button class="copy" id="copy" type="button" aria-label="Kopyala" title="Kopyala">
+        <button class="copy" data-copy="cmd" type="button" aria-label="Kopyala" title="Kopyala">
           <svg class="cp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
           <svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
         </button>
@@ -82,9 +87,9 @@
 
   <div class="wrap-wide">
     <div class="gallery">
-      <figure><a href="screenshot.png" target="_blank"><img src="screenshot.png" alt="RefBoard panosu"></a><figcaption>Pano</figcaption></figure>
-      <figure><a href="import.png" target="_blank"><img src="import.png" alt="Pinterest'ten içe aktarma"></a><figcaption>Pinterest'ten ekle</figcaption></figure>
-      <figure><a href="agent.png" target="_blank"><img src="agent.png" alt="Claude panoyu düzenliyor"></a><figcaption>Ajan çalışırken</figcaption></figure>
+      <figure><a href="screenshot.png"><img src="screenshot.png" alt="RefBoard panosu"></a></figure>
+      <figure><a href="import.png"><img src="import.png" alt="Pinterest'ten içe aktarma"></a></figure>
+      <figure><a href="agent.png"><img src="agent.png" alt="Claude panoyu düzenliyor"></a></figure>
     </div>
   </div>
 
@@ -92,14 +97,29 @@
     <section class="agents">
       <h2>Yapay zekâ ajanlarınla kullan</h2>
       <p>Claude, Gemini ve benzeri ajanlarla birlikte kullanabilirsin. RefBoard kendini ajanına skill olarak ekler;
-        ajan panoyu komut satırından (CLI) yönetir, ayrıca MCP sunucusu kurman gerekmez.</p>
+        eklenmediyse ajanına şunu yazman yeter:</p>
+      <div class="install">
+        <code id="guide">We'll use RefBoard. First read this guide and follow it: "%LOCALAPPDATA%\Programs\RefBoard\AGENT_GUIDE.md"</code>
+        <button class="copy" data-copy="guide" type="button" aria-label="Kopyala" title="Kopyala">
+          <svg class="cp" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/></svg>
+          <svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+        </button>
+      </div>
     </section>
   </div>
 
+  <div class="lightbox" id="lightbox"><img alt=""></div>
+
   <script>
-    const btn = document.getElementById("copy");
-    btn.addEventListener("click", async () => {
-      const text = document.getElementById("cmd").innerText.trim();
+    const lb = document.getElementById("lightbox");
+    document.querySelectorAll(".gallery a").forEach((a) => a.addEventListener("click", (e) => {
+      e.preventDefault(); lb.querySelector("img").src = a.getAttribute("href"); lb.classList.add("open");
+    }));
+    lb.addEventListener("click", () => lb.classList.remove("open"));
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") lb.classList.remove("open"); });
+
+    document.querySelectorAll(".copy").forEach((btn) => btn.addEventListener("click", async () => {
+      const text = document.getElementById(btn.dataset.copy).innerText.trim();
       try { await navigator.clipboard.writeText(text); }
       catch (_) {
         const t = document.createElement("textarea"); t.value = text; document.body.appendChild(t); t.select();
@@ -107,7 +127,7 @@
       }
       btn.classList.add("done");
       setTimeout(() => btn.classList.remove("done"), 1800);
-    });
+    }));
   </script>
 </body>
 </html>
