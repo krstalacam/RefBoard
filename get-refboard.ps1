@@ -1,6 +1,5 @@
-# RefBoard kurulumu:
-#   PowerShell:  irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex
-#   cmd:         curl -sLO https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.cmd && get-refboard.cmd
+# RefBoard kurulumu — cmd'de de PowerShell'de de aynı satır:
+#   powershell -c "iex(irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1)"
 #
 # Küçük uygulama paketini (~0,5 MB) GitHub'daki "feed" sürümünden indirir, doğrular ve kurulum penceresini açar.
 # Klasör seçimi, kalan indirme, kısayollar ve "Uygulamalar" kaydı o pencerede yapılır; bu konsol hemen serbest kalır.

@@ -5,13 +5,9 @@
 `refboard_cli.py` üzerinden düzenleyebilir.
 
 ## Kurulum (Windows)
-**PowerShell:**
+**cmd** ya da **PowerShell** aç, şu satırı yapıştır (ikisinde de aynı):
 ```powershell
-irm https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex
-```
-**cmd:**
-```bat
-curl -sLO https://raw.githubusercontent.com/krstalacam/RefBoard/main/get-refboard.cmd && get-refboard.cmd
+powershell -c "iex(irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1)"
 ```
 Kurulum penceresi açılır (konsolu kapatabilirsin): klasörü seç (ör. `D:\RefBoard`), **Kur**'a bas. Bitince RefBoard
 kendiliğinden açılır. Yönetici izni de Python da gerekmez (kurulumla gelir); tarayıcıdan exe indirilmediği için
