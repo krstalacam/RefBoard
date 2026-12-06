@@ -409,10 +409,12 @@ class RefBoardForm : Form {
     private bool closeReady = false;     // page confirmed pending edits are saved
     private bool closeRequested = false;
     private bool restartForUpdate = false; // "Yeniden başlat" on the update pill
+    private readonly bool bringToFront;
     private string WindowStateFile { get { return Path.Combine(baseDir, "data", "window.txt"); } }
 
-    public RefBoardForm(string dir) {
+    public RefBoardForm(string dir, bool bringToFront) {
         this.baseDir = dir;
+        this.bringToFront = bringToFront;
         this.Text = "RefBoard";
         this.Width = 1480;
         this.Height = 920;
@@ -432,8 +434,20 @@ class RefBoardForm : Form {
         };
         this.Controls.Add(this.webView);
         this.Load += OnFormLoad;
+        this.Shown += OnFormShown;
         this.FormClosing += OnFormClosing;
         this.FormClosed += OnFormClosed;
+    }
+
+    private void OnFormShown(object sender, EventArgs e) {
+        if (!bringToFront) return;
+        try {
+            this.TopMost = true;
+            Native.ShowWindow(this.Handle, this.WindowState == FormWindowState.Minimized ? 9 : 5);
+            this.Activate();
+            Native.SetForegroundWindow(this.Handle);
+            this.TopMost = false;
+        } catch { }
     }
 
     protected override void OnHandleCreated(EventArgs e) {
@@ -849,9 +863,11 @@ static class Program {
                 if (afterUpdate) { try { got = mutex.WaitOne(20000); } catch (AbandonedMutexException) { got = true; } }
                 if (!got) { FocusExistingWindow(); return; }
             }
+            bool updatedNow = afterUpdate;
             if (Install.IsInstalled(root)) {
                 Install.CleanOldFiles(root);
                 if (File.Exists(Path.Combine(root, "updates", "pending.txt"))) {
+                    updatedNow = true;
                     var screen = new UpdateScreen(root);
                     Application.Run(screen);
                     if (screen.LauncherReplaced) {
@@ -861,7 +877,7 @@ static class Program {
                     }
                 }
             }
-            Application.Run(new RefBoardForm(root));
+            Application.Run(new RefBoardForm(root, updatedNow));
             GC.KeepAlive(mutex);
         }
     }

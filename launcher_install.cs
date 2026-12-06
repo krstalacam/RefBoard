@@ -507,11 +507,70 @@ static class Uninstaller {
     }
 }
 
+// Custom dark-themed rounded checkbox (WinForms native CheckBox turns bright white/black when disabled).
+class DarkCheckBox : Control {
+    bool isChecked, hover;
+    public event EventHandler CheckedChanged;
+    public bool Checked {
+        get { return isChecked; }
+        set {
+            if (isChecked == value) return;
+            isChecked = value;
+            Invalidate();
+            if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
+        }
+    }
+    public DarkCheckBox(string text) {
+        Text = text;
+        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint
+                 | ControlStyles.SupportsTransparentBackColor | ControlStyles.ResizeRedraw, true);
+        BackColor = Theme.Card;
+        ForeColor = Theme.Fg;
+        Font = new Font("Segoe UI Semibold", 10f);
+        Cursor = Cursors.Hand;
+        Size = new Size(430, 26);
+    }
+    protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+    protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+    protected override void OnClick(EventArgs e) { if (Enabled) Checked = !Checked; base.OnClick(e); }
+    protected override void OnEnabledChanged(EventArgs e) { Cursor = Enabled ? Cursors.Hand : Cursors.Default; Invalidate(); base.OnEnabledChanged(e); }
+    protected override void OnPaint(PaintEventArgs e) {
+        var g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.Clear(BackColor);
+        var box = new RectangleF(1f, (Height - 18f) / 2f, 18f, 18f);
+        Color fill = isChecked
+            ? (Enabled ? Color.FromArgb(205, 45, 55) : Color.FromArgb(120, 48, 54))
+            : (Enabled ? (hover ? Color.FromArgb(46, 52, 68) : Color.FromArgb(32, 36, 48)) : Color.FromArgb(28, 31, 41));
+        Color border = isChecked
+            ? (Enabled ? Color.FromArgb(239, 68, 68) : Color.FromArgb(140, 62, 68))
+            : (Enabled ? (hover ? Color.FromArgb(110, 120, 145) : Theme.Line) : Color.FromArgb(52, 57, 72));
+        using (var path = Theme.Round(box, 5f))
+        using (var br = new SolidBrush(fill))
+        using (var pen = new Pen(border, 1.3f)) {
+            g.FillPath(br, path);
+            g.DrawPath(pen, path);
+        }
+        if (isChecked) {
+            using (var pen = new Pen(Enabled ? Color.White : Color.FromArgb(200, 204, 214), 2.1f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round }) {
+                g.DrawLines(pen, new[] {
+                    new PointF(box.X + 4.5f, box.Y + 9.2f),
+                    new PointF(box.X + 8.0f, box.Y + 12.6f),
+                    new PointF(box.X + 13.8f, box.Y + 5.6f)
+                });
+            }
+        }
+        Color textCol = Enabled ? ForeColor : Color.FromArgb(145, 152, 170);
+        var textRect = new Rectangle(28, 0, Width - 28, Height);
+        TextRenderer.DrawText(g, Text, Font, textRect, textCol, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+    }
+}
+
 class UninstallForm : Form {
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RefBoard";
     readonly string root;
     readonly Label closeX, dataNote, status;
-    readonly CheckBox wipeCheck;
+    readonly DarkCheckBox wipeCheck;
     readonly Panel card;
     readonly SlimBar bar;
     readonly RoundButton cancelBtn, uninstallBtn, doneBtn;
@@ -548,10 +607,8 @@ class UninstallForm : Form {
             using (var path = Theme.Round(new RectangleF(0.5f, 0.5f, card.Width - 1.5f, card.Height - 1.5f), 10))
             using (var b = new SolidBrush(Theme.Card)) using (var pen = new Pen(Theme.Line)) { e.Graphics.FillPath(b, path); e.Graphics.DrawPath(pen, path); }
         };
-        wipeCheck = new CheckBox {
-            Text = "Panolarımı ve görsellerimi de sil",
-            Checked = false, AutoSize = true, Location = new Point(16, 16),
-            BackColor = Theme.Card, ForeColor = Theme.Fg, Font = new Font("Segoe UI Semibold", 10f), Cursor = Cursors.Hand
+        wipeCheck = new DarkCheckBox("Panolarımı ve görsellerimi de sil") {
+            Checked = false, Location = new Point(16, 14), Size = new Size(440, 26)
         };
         dataNote = new Label {
             AutoSize = false, AutoEllipsis = true, Location = new Point(18, 46), Size = new Size(436, 36),
@@ -666,7 +723,9 @@ class UninstallForm : Form {
                     finished = true;
                     bar.Value = 1.0;
                     status.ForeColor = Color.FromArgb(134, 239, 172);
-                    status.Text = wipeData ? "RefBoard kaldırıldı." : "RefBoard kaldırıldı. Verilerin saklandı: " + Path.Combine(root, "data");
+                    status.Text = wipeData
+                        ? "RefBoard ve tüm veriler başarıyla kaldırıldı."
+                        : "RefBoard kaldırıldı — panoların ve görsellerin yukarıdaki klasörde saklandı.";
                     uninstallBtn.Visible = false;
                     doneBtn.Visible = true;
                     closeX.Visible = true;
