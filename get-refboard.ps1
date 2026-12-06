@@ -1,4 +1,4 @@
-﻿# RefBoard kurulumu — cmd'de de PowerShell'de de aynı satır:
+# RefBoard kurulumu — cmd'de de PowerShell'de de aynı satır:
 #   powershell -c "iex(irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1)"
 #
 # Küçük uygulama paketini (~0,5 MB) GitHub'daki "feed" sürümünden indirir, doğrular ve kurulum penceresini açar.
