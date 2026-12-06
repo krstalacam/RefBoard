@@ -1,4 +1,4 @@
-# RefBoard kurulumu — cmd'de de PowerShell'de de aynı satır:
+﻿# RefBoard kurulumu — cmd'de de PowerShell'de de aynı satır:
 #   powershell -c "iex(irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1)"
 #
 # Küçük uygulama paketini (~0,5 MB) GitHub'daki "feed" sürümünden indirir, doğrular ve kurulum penceresini açar.
@@ -31,8 +31,9 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $dir)
     Remove-Item -LiteralPath $zip -Force
 
-    $a = @('--setup', '--cleanup', "`"$dir`"")
-    if ($env:REFBOARD_FEED) { $a += @('--feed', "`"$feed`"") }
+    $q = [char]34
+    $a = @('--setup', '--cleanup', ($q + $dir + $q))
+    if ($env:REFBOARD_FEED) { $a += @('--feed', ($q + $feed + $q)) }
     $proc = Start-Process -FilePath (Join-Path $dir 'shell\RefBoard.exe') -ArgumentList $a -WorkingDirectory (Join-Path $dir 'shell') -PassThru
     for ($i = 0; $i -lt 40; $i++) {
         Start-Sleep -Milliseconds 100
