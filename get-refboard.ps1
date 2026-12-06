@@ -1,12 +1,12 @@
+﻿& {
 # RefBoard kurulumu — cmd'de de PowerShell'de de aynı satır:
-#   powershell -c "iex(irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1)"
+#   powershell -c "irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex"
 #
 # Küçük uygulama paketini (~0,5 MB) GitHub'daki "feed" sürümünden indirir, doğrular ve kurulum penceresini açar.
 # Klasör seçimi, kalan indirme, kısayollar ve "Uygulamalar" kaydı o pencerede yapılır; bu konsol hemen serbest kalır.
 # Tarayıcıdan indirilmediği için SmartScreen uyarısı çıkmaz. Sonraki güncellemeleri RefBoard kendisi yapar.
 #
 # İsteğe bağlı: REFBOARD_FEED=<url|yol> başka bir latest.json (test), REFBOARD_SETUP_SANDBOX=1 kısayol/kayıt yazma (test).
-& {
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12

@@ -9,7 +9,7 @@
 ## Kurulum (Windows)
 **cmd** ya da **PowerShell** aç, şu satırı yapıştır (ikisinde de aynı):
 ```powershell
-powershell -c "iex(irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1)"
+powershell -c "irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex"
 ```
 Kurulum penceresi açılır (konsolu kapatabilirsin): klasörü seç (ör. `D:\RefBoard`), **Kur**'a bas. Bitince RefBoard
 kendiliğinden açılır. Yönetici izni de Python da gerekmez (kurulumla gelir); tarayıcıdan exe indirilmediği için
