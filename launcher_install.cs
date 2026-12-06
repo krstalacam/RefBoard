@@ -49,6 +49,11 @@ static class Install {
             }
         } catch { }
         try {
+            using (var k = Registry.CurrentUser.CreateSubKey(@"Software\RefBoard")) {
+                if (k != null && !string.IsNullOrEmpty(root)) k.SetValue("LastInstallDir", root.TrimEnd('\\'));
+            }
+        } catch { }
+        try {
             string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
             Directory.CreateDirectory(Path.Combine(local, "RefBoard"));
             string escRoot = root.Replace("\\", "\\\\").Replace("\"", "\\\"");

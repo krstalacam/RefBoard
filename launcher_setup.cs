@@ -142,7 +142,7 @@ class SetupForm : Form {
         Controls.Add(folderCard);
 
         bar = new SlimBar { Location = new Point(34, 222), Size = new Size(492, 6), Visible = false };
-        status = new Label { Text = "Masaüstü ve Başlat menüsüne kısayol eklenir. Yönetici izni gerekmez.", ForeColor = Theme.Muted, AutoSize = false, AutoEllipsis = true,
+        status = new Label { Text = "", ForeColor = Theme.Muted, AutoSize = false, AutoEllipsis = true,
                              Size = new Size(492, 22), Location = new Point(32, 234), BackColor = Theme.Bg };
         Controls.Add(bar); Controls.Add(status);
 
@@ -209,12 +209,35 @@ class SetupForm : Form {
 
     void Prefill() {
         string def = Path.Combine(LocalApp, "Programs", "RefBoard");
+        string remembered = null;
         try {
             var info = Json(File.ReadAllText(Path.Combine(LocalApp, "RefBoard", "install.json")));
             string r = (string)info["root"];
-            if (File.Exists(Path.Combine(r, "current.txt"))) { def = r; existing = true; install.Text = "Yeniden kur"; }
+            if (!string.IsNullOrEmpty(r)) {
+                remembered = r;
+                if (File.Exists(Path.Combine(r, "current.txt"))) { def = r; existing = true; install.Text = "Yeniden kur"; }
+            }
         } catch { }
-        if (existing) status.Text = "RefBoard burada zaten kurulu: yeniden kurulur, panoların ve görsellerin kalır.";
+        if (!existing) {
+            if (string.IsNullOrEmpty(remembered)) {
+                try {
+                    using (var k = Registry.CurrentUser.OpenSubKey(@"Software\RefBoard")) {
+                        if (k != null) remembered = k.GetValue("LastInstallDir") as string;
+                    }
+                } catch { }
+            }
+            if (!string.IsNullOrEmpty(remembered)) {
+                try {
+                    string drv = Path.GetPathRoot(remembered);
+                    if (!string.IsNullOrEmpty(drv) && Directory.Exists(drv)) def = remembered;
+                } catch { }
+            }
+        }
+        if (existing) {
+            status.Text = "RefBoard burada zaten kurulu: yeniden kurulur, panoların ve görsellerin kalır.";
+        } else if (Directory.Exists(Path.Combine(def, "data"))) {
+            status.Text = "Bu klasörde önceki panoların bulundu — kurulum onları koruyarak devam eder.";
+        }
         SetFolder(def);
     }
 
