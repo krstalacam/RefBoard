@@ -1,4 +1,4 @@
-﻿& {
+& {
 # RefBoard kurulumu — cmd'de de PowerShell'de de aynı satır:
 #   powershell -c "irm raw.github.com/krstalacam/RefBoard/main/get-refboard.ps1 | iex"
 #
