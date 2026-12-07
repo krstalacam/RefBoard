@@ -154,6 +154,7 @@ class SetupForm : Form {
         MouseDown += (s, e) => { if (e.Button == MouseButtons.Left) { Native.ReleaseCapture(); Native.SendMessage(Handle, 0xA1, (IntPtr)2, IntPtr.Zero); } };
         KeyPreview = true;
         KeyDown += (s, e) => { if (e.KeyCode == Keys.Enter && install.Enabled) Start(); else if (e.KeyCode == Keys.Escape && !busy) Close(); };
+        Shown += (s, e) => { ActiveControl = null; folderText.SelectionLength = 0; };
         Prefill();
     }
 

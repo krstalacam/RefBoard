@@ -866,6 +866,7 @@ static class Program {
             bool updatedNow = afterUpdate;
             if (Install.IsInstalled(root)) {
                 Install.CleanOldFiles(root);
+                if (afterUpdate) Install.RefreshShortcuts(root);
                 if (File.Exists(Path.Combine(root, "updates", "pending.txt"))) {
                     updatedNow = true;
                     var screen = new UpdateScreen(root);
