@@ -10,6 +10,8 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -61,6 +63,19 @@ static class Install {
             File.WriteAllText(Path.Combine(local, "RefBoard", "install.json"),
                 "{\"root\": \"" + escRoot + "\", \"version\": \"" + escVer + "\"}", new UTF8Encoding(false));
         } catch { }
+        RefreshShortcuts(root);
+    }
+
+    // Ensures Start Menu (and existing Desktop) shortcuts carry System.AppUserModel.ID = RefBoard.Studio.Desktop.
+    public static void RefreshShortcuts(string root) {
+        if (Environment.GetEnvironmentVariable("REFBOARD_SETUP_SANDBOX") == "1") return;
+        try {
+            string exe = Path.Combine(root, "RefBoard.exe");
+            if (!File.Exists(exe)) return;
+            Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "RefBoard.lnk"), exe, root);
+            string desk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RefBoard.lnk");
+            if (File.Exists(desk)) Shortcut(desk, exe, root);
+        } catch { }
     }
 
     // Gracefully closes any running RefBoard processes launched from <root> (except the caller).
@@ -88,18 +103,81 @@ static class Install {
         Thread.Sleep(350);
     }
 
+    const string AppModelId = "RefBoard.Studio.Desktop";
+
+    [DllImport("shell32.dll")]
+    static extern void SHChangeNotify(int wEventId, uint uFlags, IntPtr dwItem1, IntPtr dwItem2);
+
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+    class ShellLinkCoClass { }
+
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszFile, int cchMaxPath, IntPtr pfd, uint fFlags);
+        void GetIDList(out IntPtr ppidl);
+        void SetIDList(IntPtr pidl);
+        void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszName, int cchMaxName);
+        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszDir, int cchMaxPath);
+        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
+        void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszArgs, int cchMaxPath);
+        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
+        void GetHotkey(out short pwHotkey);
+        void SetHotkey(short wHotkey);
+        void GetShowCmd(out int piShowCmd);
+        void SetShowCmd(int iShowCmd);
+        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder pszIconPath, int cchIconPath, out int piIcon);
+        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
+        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
+        void Resolve(IntPtr hwnd, uint fFlags);
+        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct PROPERTYKEY {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct PROPVARIANT {
+        public ushort vt;
+        public ushort r1;
+        public ushort r2;
+        public ushort r3;
+        public IntPtr ptr;
+        public IntPtr ptr2;
+    }
+
+    [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore {
+        void GetCount(out uint cProps);
+        void GetAt(uint iProp, out PROPERTYKEY pkey);
+        void GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+        void SetValue(ref PROPERTYKEY key, ref PROPVARIANT pv);
+        void Commit();
+    }
+
     static void Shortcut(string lnk, string target, string workDir) {
-        Type t = Type.GetTypeFromProgID("WScript.Shell");
-        object sh = Activator.CreateInstance(t);
-        object sc = t.InvokeMember("CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, null, sh, new object[] { lnk });
-        Type st = sc.GetType();
-        st.InvokeMember("TargetPath", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { target });
-        st.InvokeMember("WorkingDirectory", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { workDir });
-        st.InvokeMember("IconLocation", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { target + ",0" });
-        st.InvokeMember("Description", System.Reflection.BindingFlags.SetProperty, null, sc, new object[] { "RefBoard" });
-        st.InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, sc, null);
-        System.Runtime.InteropServices.Marshal.FinalReleaseComObject(sc);
-        System.Runtime.InteropServices.Marshal.FinalReleaseComObject(sh);
+        var link = (IShellLinkW)new ShellLinkCoClass();
+        IntPtr strPtr = IntPtr.Zero;
+        try {
+            link.SetPath(target);
+            link.SetWorkingDirectory(workDir);
+            link.SetIconLocation(target, 0);
+            link.SetDescription("RefBoard");
+            var store = (IPropertyStore)link;
+            var key = new PROPERTYKEY { fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), pid = 5 };
+            strPtr = Marshal.StringToCoTaskMemUni(AppModelId);
+            var pv = new PROPVARIANT { vt = 31 /* VT_LPWSTR */, ptr = strPtr };
+            store.SetValue(ref key, ref pv);
+            store.Commit();
+            ((IPersistFile)link).Save(lnk, true);
+            try { SHChangeNotify(0x08000000, 0, IntPtr.Zero, IntPtr.Zero); } catch { }
+        } finally {
+            if (strPtr != IntPtr.Zero) Marshal.FreeCoTaskMem(strPtr);
+            Marshal.FinalReleaseComObject(link);
+        }
     }
 
     // A throw-away %TEMP%\<prefix>… copy of the launcher removes itself after this process has exited.
