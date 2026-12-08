@@ -117,6 +117,7 @@ def _resolve_source_url(
     board_url: str,
     img_url: str,
     numeric_pin_id: str = "",
+    allow_fallback: bool = True,
 ) -> str:
     """Returns a working canonical URL, never emitting broken encrypted /pin/e1_.../ links."""
     if numeric_pin_id and numeric_pin_id.isdigit():
@@ -127,11 +128,13 @@ def _resolve_source_url(
     m = re.search(r"/pin/(\d+)", seo_url)
     if m:
         return f"https://www.pinterest.com/pin/{m.group(1)}/"
+    if not allow_fallback:
+        return ""
     link = (pin_obj.get("link") or "").strip()
     if link.startswith(("http://", "https://")):
         return link
     burl = (board_url or (pin_obj.get("board") or {}).get("url") or "").strip()
-    if burl and not burl.startswith("/pin/e1_"):
+    if burl and not burl.startswith("/pin/e1_") and "/_quick_saves" not in burl and "/_quick_creates" not in burl:
         if burl.startswith("/"):
             return f"https://www.pinterest.com{burl}"
         if burl.startswith(("http://", "https://")):
@@ -174,6 +177,7 @@ def _pin_to_record(
     board_url: str = "",
     numeric_id_map: Optional[dict[str, str]] = None,
     force_pin_id: str = "",
+    allow_source_fallback: bool = True,
 ) -> Optional[dict]:
     if not isinstance(pin_obj, dict):
         return None
@@ -202,7 +206,14 @@ def _pin_to_record(
 
     sig = str(pin_obj.get("image_signature") or "").strip().lower() or _image_sig_from_url(img_url)
     numeric_id = force_pin_id if force_pin_id.isdigit() else ((numeric_id_map or {}).get(sig) or "")
-    source_url = _resolve_source_url(pin_obj, pin_id, board_url, img_url, numeric_pin_id=numeric_id)
+    source_url = _resolve_source_url(
+        pin_obj,
+        pin_id,
+        board_url,
+        img_url,
+        numeric_pin_id=numeric_id,
+        allow_fallback=allow_source_fallback,
+    )
 
     tags = []
     if board_name:
@@ -590,7 +601,7 @@ def search_pins(query: str, max_pins: int = 50, progress_cb: Optional[Callable[[
         results = data.get("results") if isinstance(data, dict) else data
         before = len(pins)
         for p in results or []:
-            rec = _pin_to_record(p, board_name=f"Arama: {query}")
+            rec = _pin_to_record(p, board_name=f"Arama: {query}", allow_source_fallback=False)
             if rec and rec["pin_id"] not in pins:
                 pins[rec["pin_id"]] = rec
         if progress_cb:

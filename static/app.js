@@ -1312,12 +1312,7 @@
         // A not-yet-loaded original starts as the (small, fast) thumbnail and upgrades in place.
         img.src = want === asset.url && asset.thumb_url && !decodedOriginals.has(asset.url) ? asset.thumb_url : want;
       }
-      const fb = (it.feedback || "").toLowerCase();
-      const fbBadge = fb === "approve" ? `<div class="item-feedback-badge approve" title="Beğenildi">✓</div>`
-        : fb === "reject" ? `<div class="item-feedback-badge reject" title="Çıkar">✕</div>`
-        : fb === "star" ? `<div class="item-feedback-badge star" title="Alternatif / Yıldız">★</div>` : "";
       div.innerHTML = `
-        ${fbBadge}
         ${it.note ? `<div class="item-caption">${escapeHtml(it.note)}</div>` : ""}
         <div class="resize-handle rh-nw" data-item-resize="nw" data-item-id="${it.id}"></div>
         <div class="resize-handle rh-ne" data-item-resize="ne" data-item-id="${it.id}"></div>
@@ -1692,30 +1687,6 @@
         scheduleSave("Opaklık güncellendi");
       };
       menu.appendChild(opRow);
-
-      addSep();
-      const fbRow = document.createElement("div");
-      fbRow.className = "ctx-row";
-      fbRow.innerHTML = `
-        <span class="ctx-lbl">Geri Bildirim</span>
-        <div class="ctx-fb-row">
-          <button class="ctx-fb-btn ${it.feedback === "approve" ? "active" : ""}" data-fb="approve" type="button" title="Beğendim">✓</button>
-          <button class="ctx-fb-btn ${it.feedback === "reject" ? "active" : ""}" data-fb="reject" type="button" title="Çıkar">✕</button>
-          <button class="ctx-fb-btn ${it.feedback === "star" ? "active" : ""}" data-fb="star" type="button" title="Alternatif">★</button>
-        </div>
-      `;
-      fbRow.onclick = (ev) => ev.stopPropagation();
-      fbRow.querySelectorAll(".ctx-fb-btn").forEach((b) => {
-        b.onclick = () => {
-          const val = b.dataset.fb;
-          it.feedback = it.feedback === val ? "" : val;
-          if (!it.feedback) delete it.feedback;
-          hideContextMenu();
-          renderItems();
-          scheduleSave("Geri bildirim güncellendi");
-        };
-      });
-      menu.appendChild(fbRow);
 
       addSep();
       addBtn(ICO.gray, "Gri Ton", () => { it.grayscale = !it.grayscale; renderItems(); scheduleSave("Görsel filtresi"); }, { active: it.grayscale });
