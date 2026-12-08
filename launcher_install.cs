@@ -19,6 +19,7 @@ using Microsoft.Win32;
 
 static class Install {
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RefBoard";
+    const string AppPathsKey = @"Software\Microsoft\Windows\CurrentVersion\App Paths\RefBoard.exe";
 
     // Start menu (+ desktop) shortcut, "Uygulamalar" entry and %LOCALAPPDATA%\RefBoard\install.json for <root>.
     public static void Register(string root, bool desktop) {
@@ -75,6 +76,9 @@ static class Install {
             Shortcut(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "RefBoard.lnk"), exe, root);
             string desk = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RefBoard.lnk");
             if (File.Exists(desk)) Shortcut(desk, exe, root);
+            using (var ap = Registry.CurrentUser.CreateSubKey(AppPathsKey)) {
+                if (ap != null) { ap.SetValue("", exe); ap.SetValue("Path", root); }
+            }
         } catch { }
     }
 
@@ -646,6 +650,7 @@ class DarkCheckBox : Control {
 
 class UninstallForm : Form {
     const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\RefBoard";
+    const string AppPathsKey = @"Software\Microsoft\Windows\CurrentVersion\App Paths\RefBoard.exe";
     readonly string root;
     readonly Label closeX, dataNote, status;
     readonly DarkCheckBox wipeCheck;
@@ -791,6 +796,7 @@ class UninstallForm : Form {
                 TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), "RefBoard.lnk"));
                 TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "RefBoard.lnk"));
                 try { Registry.CurrentUser.DeleteSubKeyTree(UninstallKey, false); } catch { }
+                try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\Windows\CurrentVersion\App Paths\RefBoard.exe", false); } catch { }
                 TryDelete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RefBoard", "install.json"));
                 scheduleSelfDelete = true;
             }

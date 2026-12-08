@@ -188,6 +188,7 @@ def main() -> None:
     ap.add_argument("cmd", choices=["build", "publish"])
     ap.add_argument("--notes", default="")
     ap.add_argument("--no-bump", action="store_true", help="publish the current version number as is")
+    ap.add_argument("--no-sign", action="store_true", help="commit release bump without GPG signing")
     a = ap.parse_args()
     if a.cmd == "build":
         build(a.notes)
@@ -199,7 +200,8 @@ def main() -> None:
     publish(latest)
     if (SRC / ".git").exists():
         subprocess.run(["git", "add", "release/version.json"], cwd=SRC, check=True)
-        subprocess.run(["git", "commit", "-S", "-m", f"Release {latest['version']}"], cwd=SRC, check=True)
+        sign_flag = "--no-gpg-sign" if a.no_sign else "-S"
+        subprocess.run(["git", "commit", sign_flag, "-m", f"Release {latest['version']}"], cwd=SRC, check=True)
         subprocess.run(["git", "push"], cwd=SRC, check=True)
     print(f"Yayınlandı: RefBoard {latest['version']}")
 
