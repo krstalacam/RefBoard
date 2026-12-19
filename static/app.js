@@ -1266,20 +1266,24 @@
   }
 
   let canvasMoving = false, canvasIdleTimer = null, viewportFrame = 0;
-  let displayedZoom = null;
+  let settledZoom = null;
   function noteCanvasMotion() {
     if (!canvasMoving) {
       canvasMoving = true;
       syncBoardMedia();
     }
+    if (dragOp?.type === "pan") clearTimeout(canvasIdleTimer);
+    else scheduleCanvasIdle();
+  }
+  function scheduleCanvasIdle() {
     clearTimeout(canvasIdleTimer);
-    canvasIdleTimer = setTimeout(endCanvasMotion, 160);
+    if (canvasMoving) canvasIdleTimer = setTimeout(endCanvasMotion, 160);
   }
   function endCanvasMotion() {
+    if (dragOp?.type === "pan") return;
     canvasMoving = false;
+    applyViewportTransform();
     syncBoardMedia();
-    scheduleSrcUpgrade();
-    if (state.board.items.length > CULL_MIN) scheduleCull();
     scheduleVideoPosters();
   }
   function queueViewportTransform() {
@@ -1291,19 +1295,22 @@
   function applyViewportTransform() {
     const vp = state.board.viewport;
     el.world.style.transform = `translate3d(${Math.round(vp.x)}px, ${Math.round(vp.y)}px, 0) scale(${vp.zoom})`;
+    const zoomText = `${Math.round(vp.zoom * 100)}%`;
+    if (el.zoomLabel.textContent !== zoomText) el.zoomLabel.textContent = zoomText;
+    // Move the cached dot layer while interacting; repaint it at the final grid spacing.
+    const gridSize = Math.max(12, 28 * ((canvasMoving && settledZoom) || vp.zoom));
+    el.grid.style.transform = `translate3d(${vp.x % gridSize}px, ${vp.y % gridSize}px, 0)`;
+    if (canvasMoving) return;
     scheduleSrcUpgrade();
     if (state.board.items.length > CULL_MIN) scheduleCull();
-    const gridSize = Math.max(12, 28 * vp.zoom);
-    el.grid.style.transform = `translate3d(${vp.x % gridSize}px, ${vp.y % gridSize}px, 0)`;
-    if (displayedZoom === vp.zoom) return;
-    displayedZoom = vp.zoom;
+    if (settledZoom === vp.zoom) return;
+    settledZoom = vp.zoom;
     // Frame outlines and feedback rings keep a nearly constant thickness on screen.
     el.world.style.setProperty("--frame-bw", `${Math.max(2, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`);
     el.world.style.setProperty("--frame-br", `${Math.max(18, Math.min(72, +(14 / vp.zoom).toFixed(1)))}px`);
     el.world.style.setProperty("--fb-ring", `${Math.max(2, Math.min(16, +(2.5 / vp.zoom).toFixed(1)))}px`);
-    el.zoomLabel.textContent = `${Math.round(vp.zoom * 100)}%`;
     el.grid.style.backgroundSize = `${gridSize}px ${gridSize}px`;
-    if (!canvasMoving) syncBoardMedia();
+    syncBoardMedia();
   }
 
   function applyGrayscaleAll() {
@@ -1543,7 +1550,7 @@
   let cullTimer = null;
   function scheduleCull() {
     clearTimeout(cullTimer);
-    cullTimer = setTimeout(() => { if (!dragOp && state.board.items.length > CULL_MIN) renderItems(); }, 140);
+    cullTimer = setTimeout(() => { if (!canvasMoving && !dragOp && state.board.items.length > CULL_MIN) renderItems(); }, 140);
   }
 
   function renderItems() {
@@ -2874,6 +2881,7 @@
 
   el.viewport.addEventListener("wheel", (e) => {
     e.preventDefault();
+    if (dragOp?.type === "pan") flushDragMove();
     const rect = el.viewport.getBoundingClientRect();
     const mx = e.clientX - rect.left, my = e.clientY - rect.top;
     const vp = state.board.viewport;
@@ -2883,6 +2891,14 @@
     vp.x = mx - ((mx - vp.x) / oldZoom) * newZoom;
     vp.y = my - ((my - vp.y) / oldZoom) * newZoom;
     vp.zoom = newZoom;
+    // A wheel turn changes the viewport origin. Continue dragging from the zoomed origin.
+    if (dragOp?.type === "pan") {
+      dragOp.startX = e.clientX;
+      dragOp.startY = e.clientY;
+      dragOp.origX = vp.x;
+      dragOp.origY = vp.y;
+      dragOp.moved = true;
+    }
     noteCanvasMotion();
     queueViewportTransform();
   }, { passive: false });
@@ -3297,9 +3313,11 @@
       return;
     }
     if (!dragOp) return;
+    if (dragOp.type === "pan" && e.button !== dragOp.button) return;
     const op = dragOp;
     dragOp = null;
     el.viewport.classList.remove("panning");
+    scheduleCanvasIdle();
 
     if (op.type === "connect-arrow") {
       const conn = state.connecting;
@@ -3353,6 +3371,20 @@
       }
       scheduleSave(what);
     }
+  });
+
+  window.addEventListener("blur", () => {
+    if (dragOp?.type !== "pan") return;
+    flushDragMove();
+    dragOp = null;
+    el.viewport.classList.remove("panning");
+    scheduleCanvasIdle();
+  });
+
+  window.addEventListener("resize", () => {
+    if (canvasMoving) return;
+    scheduleSrcUpgrade();
+    if (state.board.items.length > CULL_MIN) scheduleCull();
   });
 
   el.viewport.addEventListener("dblclick", (e) => {
