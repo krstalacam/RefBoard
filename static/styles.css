@@ -628,7 +628,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .canvas-viewport.panning { cursor: grabbing !important; }
 .canvas-viewport.space-pan { cursor: grab !important; }
 
-.canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; will-change: transform; }
 .canvas-viewport.grayscale-all .canvas-item img,
 .canvas-viewport.grayscale-all .canvas-item video { filter: grayscale(100%); }
 .icon-btn.active {
@@ -722,6 +722,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .canvas-item {
   position: absolute; cursor: move; border-radius: 6px;
   box-shadow: 0 8px 26px rgba(0, 0, 0, 0.34);
+  contain: layout style;
 }
 .canvas-item::after {
   content: "";

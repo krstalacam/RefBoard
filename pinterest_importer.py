@@ -673,6 +673,10 @@ def save_image_bytes(
     thumb_filename = f"{base_name}_thumb.webp"
     thumb_path = thumbs_dir / thumb_filename
     if not thumb_path.exists():
+        try:
+            img.seek(0)
+        except Exception:
+            pass
         thumb_img = img.copy()
         if thumb_img.mode not in ("RGB", "RGBA"):
             thumb_img = thumb_img.convert("RGB")
@@ -863,7 +867,7 @@ def save_video_bytes(raw: bytes, assets_dir: Path, thumbs_dir: Path, ext_hint: s
     poster_real = False
     if not thumb_path.exists():
         tmp_thumb = thumb_path.with_suffix(f".{os.getpid()}.part.webp")
-        if _ffmpeg_poster(full_path, tmp_thumb, min(0.5, dur / 2 if dur else 0.5)):
+        if _ffmpeg_poster(full_path, tmp_thumb, 0.0):
             poster_real = True
         else:
             _video_placeholder_poster(w, h).save(tmp_thumb, format="WEBP", quality=84)

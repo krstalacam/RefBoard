@@ -1071,11 +1071,6 @@
           c.toBlob((b) => finish(b), "image/webp", 0.84);
         } catch (_) { finish(null); }
       };
-      v.addEventListener("loadedmetadata", () => {
-        if (Number.isFinite(v.duration) && v.duration > 0.05) {
-          try { v.currentTime = Math.min(1, v.duration / 3); } catch (_) { /* loadeddata can still capture the first frame */ }
-        }
-      }, { once: true });
       v.addEventListener("loadeddata", draw);
       v.addEventListener("seeked", draw);
       v.src = url;
@@ -1267,17 +1262,17 @@
 
   let canvasMoving = false, canvasIdleTimer = null, viewportFrame = 0;
   let settledZoom = null;
+  let lastFrameBw = "", lastFrameBr = "", lastFbRing = "", lastGridSize = "";
   function noteCanvasMotion() {
     if (!canvasMoving) {
       canvasMoving = true;
-      syncBoardMedia();
     }
     if (dragOp?.type === "pan") clearTimeout(canvasIdleTimer);
     else scheduleCanvasIdle();
   }
   function scheduleCanvasIdle() {
     clearTimeout(canvasIdleTimer);
-    if (canvasMoving) canvasIdleTimer = setTimeout(endCanvasMotion, 160);
+    if (canvasMoving) canvasIdleTimer = setTimeout(endCanvasMotion, 240);
   }
   function endCanvasMotion() {
     if (dragOp?.type === "pan") return;
@@ -1306,11 +1301,14 @@
     if (settledZoom === vp.zoom) return;
     settledZoom = vp.zoom;
     // Frame outlines and feedback rings keep a nearly constant thickness on screen.
-    el.world.style.setProperty("--frame-bw", `${Math.max(2, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`);
-    el.world.style.setProperty("--frame-br", `${Math.max(18, Math.min(72, +(14 / vp.zoom).toFixed(1)))}px`);
-    el.world.style.setProperty("--fb-ring", `${Math.max(2, Math.min(16, +(2.5 / vp.zoom).toFixed(1)))}px`);
-    el.grid.style.backgroundSize = `${gridSize}px ${gridSize}px`;
-    syncBoardMedia();
+    const bw = `${Math.max(2, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`;
+    const br = `${Math.max(18, Math.min(72, +(14 / vp.zoom).toFixed(1)))}px`;
+    const fr = `${Math.max(2, Math.min(16, +(2.5 / vp.zoom).toFixed(1)))}px`;
+    const gs = `${gridSize.toFixed(1)}px ${gridSize.toFixed(1)}px`;
+    if (bw !== lastFrameBw) { lastFrameBw = bw; el.world.style.setProperty("--frame-bw", bw); }
+    if (br !== lastFrameBr) { lastFrameBr = br; el.world.style.setProperty("--frame-br", br); }
+    if (fr !== lastFbRing) { lastFbRing = fr; el.world.style.setProperty("--fb-ring", fr); }
+    if (gs !== lastGridSize) { lastGridSize = gs; el.grid.style.backgroundSize = gs; }
   }
 
   function applyGrayscaleAll() {
@@ -1512,36 +1510,77 @@
   }
 
   const CULL_MIN = 300;
+  const MAX_PLAYING_VIDEOS = 6;
   let mediaIO = null;
+  let hoveredBoardMedia = null;
   const boardMedia = new Set();
   function getMediaIO() {
     if (!mediaIO) mediaIO = new IntersectionObserver(onMediaVisibility, { root: el.viewport, rootMargin: "250px" });
     return mediaIO;
   }
-  function syncMedia(media) {
-    const width = parseFloat(media.parentElement.style.width) * state.board.viewport.zoom;
-    const play = media.dataset.nearViewport === "yes" && width >= 88 && !document.hidden && !canvasMoving && !lightboxOpen();
-    if (media.tagName === "VIDEO") {
-      if (play) {
-        if (!media.getAttribute("src")) media.src = media.dataset.videoUrl;
-        if (media.paused) media.play().catch(() => {});
-      } else if (!media.paused) media.pause();
-    } else if (play) upgradeImg(media, media.dataset.animUrl);
-    else if (media.dataset.still) {
+  function syncGifMedia(media, cardWidthPx) {
+    const near = media.dataset.nearViewport === "yes";
+    if (!document.hidden && !lightboxOpen() && near && cardWidthPx >= 64) {
+      upgradeImg(media, media.dataset.animUrl);
+    } else if (document.hidden && media.dataset.still) {
+      // Only revert to still when tab/app is hidden — never on pan or zoom so GIFs never restart to frame 0!
       delete media.dataset.pendingSrc;
       if (media.getAttribute("src") !== media.dataset.still) media.src = media.dataset.still;
     }
   }
   function syncBoardMedia() {
-    for (const media of boardMedia) if (media.isConnected) syncMedia(media);
+    const blocked = document.hidden || lightboxOpen();
+    const vp = state.board.viewport;
+    const vw = el.viewport.clientWidth || 1280;
+    const vh = el.viewport.clientHeight || 720;
+    const vcx = vw * 0.5, vcy = vh * 0.5;
+    const videoCandidates = [];
+
+    for (const media of boardMedia) {
+      if (!media.isConnected) continue;
+      const card = media.parentElement;
+      const w = card ? parseFloat(card.style.width) * vp.zoom : 0;
+      if (media.tagName !== "VIDEO") {
+        syncGifMedia(media, w);
+        continue;
+      }
+      const near = media.dataset.nearViewport === "yes";
+      if (!blocked && near && w >= 64) {
+        const x = (parseFloat(card.style.left) || 0) * vp.zoom + vp.x + w * 0.5;
+        const h = (parseFloat(card.style.height) || 0) * vp.zoom;
+        const y = (parseFloat(card.style.top) || 0) * vp.zoom + vp.y + h * 0.5;
+        const dist2 = (x - vcx) * (x - vcx) + (y - vcy) * (y - vcy);
+        const prio = (media === hoveredBoardMedia ? -2e12 : 0) + (card.classList.contains("selected") ? -1e12 : 0) + dist2;
+        videoCandidates.push({ media, prio });
+      } else if (!media.paused) {
+        media.pause();
+      }
+    }
+
+    videoCandidates.sort((a, b) => a.prio - b.prio);
+    for (let i = 0; i < videoCandidates.length; i++) {
+      const media = videoCandidates[i].media;
+      if (i < MAX_PLAYING_VIDEOS) {
+        if (!media.getAttribute("src")) media.src = media.dataset.videoUrl;
+        if (media.paused) media.play().catch(() => {});
+      } else if (!media.paused) {
+        // Pause in place at exact currentTime (never resets to 0!)
+        media.pause();
+      }
+    }
   }
   function onMediaVisibility(entries) {
+    let changed = false;
     for (const e of entries) {
       const m = e.target;
       if (!m.isConnected) { mediaIO.unobserve(m); continue; }
-      m.dataset.nearViewport = e.isIntersecting ? "yes" : "no";
-      syncMedia(m);
+      const next = e.isIntersecting ? "yes" : "no";
+      if (m.dataset.nearViewport !== next) {
+        m.dataset.nearViewport = next;
+        changed = true;
+      }
     }
+    if (changed && !canvasMoving) syncBoardMedia();
   }
   document.addEventListener("visibilitychange", () => {
     syncBoardMedia();
@@ -1554,89 +1593,135 @@
   }
 
   function renderItems() {
-    // Re-use the existing <img>/<video> elements: re-creating them on every render (selection, save,
-    // agent update) made every picture blank out for a frame (and restarted every video).
-    const prevMedia = new Map();
-    for (const d of el.itemsLayer.children) {
-      const im = d.querySelector(":scope > img, :scope > video");
-      if (im && d.dataset.itemId) prevMedia.set(d.dataset.itemId, im);
+    // Reconcile existing .canvas-item nodes in place so <video> and animated GIFs are NEVER detached
+    // from the DOM (detaching a <video> pauses/resets playback and causes spikes on drag/save/like).
+    const existing = new Map();
+    for (const d of Array.from(el.itemsLayer.children)) {
+      if (d.dataset.itemId) existing.set(d.dataset.itemId, d);
     }
-    el.itemsLayer.innerHTML = "";
-    const items = document.createDocumentFragment();
     const sorted = [...state.board.items].sort((a, b) => (a.z || 0) - (b.z || 0));
-    // Big boards: only images near the screen exist in the DOM (re-checked while panning/zooming).
     let cull = null;
     if (sorted.length > CULL_MIN) {
       const vp = state.board.viewport, r = el.viewport.getBoundingClientRect();
       const w = r.width / vp.zoom, h = r.height / vp.zoom;
       cull = { x0: -vp.x / vp.zoom - w * 0.5, x1: -vp.x / vp.zoom + w * 1.5, y0: -vp.y / vp.zoom - h * 0.5, y1: -vp.y / vp.zoom + h * 1.5 };
     }
+    const newNodes = document.createDocumentFragment();
+    let mediaAdded = false;
+
     for (const it of sorted) {
       const asset = state.assetsById[it.asset_id];
       if (!asset) continue;
       if (cull && !state.selectedItemIds.has(it.id) && (it.x > cull.x1 || it.x + it.w < cull.x0 || it.y > cull.y1 || it.y + it.h < cull.y0)) continue;
-      const div = document.createElement("div");
-      div.className = "canvas-item";
-      if (state.selectedItemIds.has(it.id)) div.classList.add("selected");
-      if (it.is_primary) div.classList.add("primary");
-      if (it.grayscale) div.classList.add("item-grayscale");
-      if (it.flip_x) div.classList.add("item-flipx");
-      const fb = fbOf(it);
-      if (fb === "approve" || fb === "reject" || fb === "star") div.classList.add(`fb-${fb}`);
-
-      div.dataset.itemId = it.id;
-      div.style.left = `${it.x}px`;
-      div.style.top = `${it.y}px`;
-      div.style.width = `${it.w}px`;
-      div.style.height = `${it.h}px`;
-      div.style.zIndex = String(it.z || 1);
-      if (it.opacity != null && it.opacity < 1) div.style.opacity = String(it.opacity);
 
       const isVideo = asset.kind === "video";
       const want = pickItemSrc(it, asset);
-      let img = prevMedia.get(it.id);
+      let div = existing.get(it.id);
+      let img = div ? div.querySelector(":scope > img, :scope > video") : null;
       const cur = img && (isVideo ? img.dataset.videoUrl : img.getAttribute("src"));
       const sameKind = !!img && (img.tagName === "VIDEO") === isVideo;
-      if (!img || !sameKind || (cur !== asset.url && cur !== asset.thumb_url)) {
+      const canReuseDiv = !!div && sameKind && (cur === asset.url || cur === asset.thumb_url);
+
+      if (canReuseDiv) {
+        existing.delete(it.id);
+      } else {
+        if (div) {
+          if (img) {
+            mediaIO?.unobserve(img);
+            boardMedia.delete(img);
+            if (img.tagName === "VIDEO") img.pause();
+            delete img.dataset.pendingSrc;
+          }
+          div.remove();
+          existing.delete(it.id);
+        }
+        div = document.createElement("div");
+        div.className = "canvas-item";
+        div.dataset.itemId = it.id;
         if (isVideo) {
           img = document.createElement("video");
           img.muted = true; img.defaultMuted = true; img.loop = true;
           img.playsInline = true; img.preload = "none"; img.disablePictureInPicture = true; img.draggable = false;
           img.dataset.videoUrl = asset.url;
+          if (asset.thumb_url) img.poster = asset.thumb_url;
+          div.addEventListener("pointerenter", () => {
+            if (hoveredBoardMedia !== img) { hoveredBoardMedia = img; syncBoardMedia(); }
+          });
+          div.addEventListener("pointerleave", () => {
+            if (hoveredBoardMedia === img) hoveredBoardMedia = null;
+          });
         } else {
           img = document.createElement("img");
           img.decoding = "async";
           img.draggable = false;
           img.alt = asset.title || "";
-          // A not-yet-loaded original starts as the (small, fast) thumbnail and upgrades in place.
           img.src = asset.thumb_url || want;
         }
+        div.innerHTML = `
+          <div class="resize-handle rh-nw" data-item-resize="nw" data-item-id="${it.id}"></div>
+          <div class="resize-handle rh-ne" data-item-resize="ne" data-item-id="${it.id}"></div>
+          <div class="resize-handle rh-sw" data-item-resize="sw" data-item-id="${it.id}"></div>
+          <div class="resize-handle rh-se" data-item-resize="se" data-item-id="${it.id}"></div>
+        `;
+        div.prepend(img);
+        if (isVideo || asset.animated) {
+          if (!isVideo) { img.dataset.animUrl = asset.url; img.dataset.still = asset.thumb_url || ""; }
+          boardMedia.add(img);
+          getMediaIO().observe(img);
+          mediaAdded = true;
+        }
+        newNodes.appendChild(div);
       }
-      div.innerHTML = `
-        ${it.note ? `<div class="item-caption">${escapeHtml(it.note)}</div>` : ""}
-        <div class="resize-handle rh-nw" data-item-resize="nw" data-item-id="${it.id}"></div>
-        <div class="resize-handle rh-ne" data-item-resize="ne" data-item-id="${it.id}"></div>
-        <div class="resize-handle rh-sw" data-item-resize="sw" data-item-id="${it.id}"></div>
-        <div class="resize-handle rh-se" data-item-resize="se" data-item-id="${it.id}"></div>
-      `;
-      div.prepend(img);
-      if (isVideo || asset.animated) {
-        // Moving pictures only run while on screen (an IntersectionObserver starts / stops them).
-        if (!isVideo) { img.dataset.animUrl = asset.url; img.dataset.still = asset.thumb_url || ""; }
-        else if (asset.thumb_url && img.getAttribute("poster") !== asset.thumb_url) img.poster = asset.thumb_url;
-        boardMedia.add(img);
-        getMediaIO().observe(img);
+
+      // Sync classes, geometry, poster, and caption in place
+      div.classList.toggle("selected", state.selectedItemIds.has(it.id));
+      div.classList.toggle("primary", !!it.is_primary);
+      div.classList.toggle("item-grayscale", !!it.grayscale);
+      div.classList.toggle("item-flipx", !!it.flip_x);
+      const fb = fbOf(it);
+      div.classList.toggle("fb-approve", fb === "approve");
+      div.classList.toggle("fb-reject", fb === "reject");
+      div.classList.toggle("fb-star", fb === "star");
+
+      const lx = `${it.x}px`, ly = `${it.y}px`, lw = `${it.w}px`, lh = `${it.h}px`, lz = String(it.z || 1);
+      if (div.style.left !== lx) div.style.left = lx;
+      if (div.style.top !== ly) div.style.top = ly;
+      if (div.style.width !== lw) div.style.width = lw;
+      if (div.style.height !== lh) div.style.height = lh;
+      if (div.style.zIndex !== lz) div.style.zIndex = lz;
+      const opStr = it.opacity != null && it.opacity < 1 ? String(it.opacity) : "";
+      if (div.style.opacity !== opStr) div.style.opacity = opStr;
+
+      if (isVideo && asset.thumb_url && img.getAttribute("poster") !== asset.thumb_url) {
+        img.poster = asset.thumb_url;
       }
-      if (prevMedia.get(it.id) === img) prevMedia.delete(it.id);
-      items.appendChild(div);
+
+      let cap = div.querySelector(":scope > .item-caption");
+      if (it.note) {
+        if (!cap) {
+          cap = document.createElement("div");
+          cap.className = "item-caption";
+          div.insertBefore(cap, img.nextSibling);
+        }
+        if (cap.textContent !== it.note) cap.textContent = it.note;
+      } else if (cap) {
+        cap.remove();
+      }
     }
-    el.itemsLayer.appendChild(items);
-    for (const media of prevMedia.values()) {
-      mediaIO?.unobserve(media);
-      boardMedia.delete(media);
-      if (media.tagName === "VIDEO") media.pause();
-      delete media.dataset.pendingSrc;
+
+    if (newNodes.childNodes.length) el.itemsLayer.appendChild(newNodes);
+    for (const staleDiv of existing.values()) {
+      const media = staleDiv.querySelector(":scope > img, :scope > video");
+      if (media) {
+        mediaIO?.unobserve(media);
+        boardMedia.delete(media);
+        if (hoveredBoardMedia === media) hoveredBoardMedia = null;
+        if (media.tagName === "VIDEO") media.pause();
+        delete media.dataset.pendingSrc;
+      }
+      staleDiv.remove();
     }
+    if (mediaAdded) syncBoardMedia();
     scheduleSrcUpgrade();
   }
 
@@ -1797,7 +1882,7 @@
       // event, so :hover stayed stuck on the dragged card (buttons/title visible) until hovered again.
       card.addEventListener("pointermove", () => card.classList.add("hov"));
       card.addEventListener("pointerleave", () => card.classList.remove("hov"));
-      // Moving pictures play while the pointer is over them (the grid itself keeps the cheap still thumbnail).
+      // Moving pictures start cleanly from frame 0 (matching their first-frame thumbnail) on hover.
       if (a.animated || a.kind === "video") {
         const thumbImg = card.querySelector("img");
         card.addEventListener("pointerenter", () => {
@@ -1805,16 +1890,33 @@
             if (card.querySelector("video")) return;
             const v = document.createElement("video");
             v.className = "asset-hover-video";
-            v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.src = a.url;
+            v.style.opacity = "0";
+            v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true;
+            if (a.thumb_url) v.poster = a.thumb_url;
+            const reveal = () => { v.style.opacity = "1"; };
+            v.addEventListener("loadeddata", reveal, { once: true });
+            v.addEventListener("playing", reveal, { once: true });
+            v.src = a.url;
             card.insertBefore(v, thumbImg.nextSibling);
             v.play().catch(() => {});
-          } else if (thumbImg.getAttribute("src") !== a.url) {
-            thumbImg.src = a.url;
+          } else {
+            // Fresh query param starts GIF from frame 0 instead of jumping to a board copy's mid-loop clock
+            const sep = a.url.includes("?") ? "&" : "?";
+            const hoverUrl = `${a.url}${sep}h=${Date.now()}`;
+            thumbImg.dataset.hoverUrl = hoverUrl;
+            const pre = new Image();
+            pre.src = hoverUrl;
+            pre.decode().then(() => {
+              if (thumbImg.dataset.hoverUrl === hoverUrl) thumbImg.src = hoverUrl;
+            }, () => {
+              if (thumbImg.dataset.hoverUrl === hoverUrl) thumbImg.src = a.url;
+            });
           }
         });
         card.addEventListener("pointerleave", () => {
+          delete thumbImg.dataset.hoverUrl;
           const v = card.querySelector("video");
-          if (v) { v.pause(); v.remove(); }
+          if (v) { v.pause(); v.removeAttribute("src"); v.load(); v.remove(); }
           if (a.kind !== "video" && a.thumb_url) thumbImg.src = a.thumb_url;
         });
       }
