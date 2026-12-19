@@ -720,6 +720,7 @@ body.asset-dragging .v-scrollbar {
 .canvas-viewport.space-pan { cursor: grab !important; }
 
 .canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; text-rendering: geometricPrecision; }
+.canvas-zoom { position: absolute; top: 0; left: 0; }
 .canvas-viewport.grayscale-all .canvas-item img,
 .canvas-viewport.grayscale-all .canvas-item video { filter: grayscale(100%); }
 .icon-btn.active {

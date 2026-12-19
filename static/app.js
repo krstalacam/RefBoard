@@ -161,6 +161,7 @@
     viewport: $("canvasViewport"),
     grid: $("canvasGrid"),
     world: $("canvasWorld"),
+    worldZoom: $("canvasZoom"),
     framesLayer: $("framesLayer"),
     arrowsLayer: $("arrowsLayer"),
     itemsLayer: $("itemsLayer"),
@@ -1311,8 +1312,8 @@
     if (asset.animated || asset.kind === "video") return asset.url;
     if (!asset.thumb_url) return asset.url;
     const screenPx = Math.max(it.w, it.h) * state.board.viewport.zoom * (window.devicePixelRatio || 1);
-    // 0.6: the lossy WebP thumbnail already looks soft well before it is upscaled.
-    return screenPx > THUMB_MAX * 0.6 ? asset.url : asset.thumb_url;
+    // 0.38 (~198px): switch to crisp original well before lossy WebP compression shows on medium views.
+    return screenPx > THUMB_MAX * 0.38 ? asset.url : asset.thumb_url;
   }
 
   // Swap an <img> to the original only once that file is downloaded AND decoded, so the
@@ -1387,19 +1388,20 @@
   }
   function applyViewportTransform() {
     const vp = state.board.viewport;
-    // 2D translate + scale (no forced GPU layer snapshot via will-change/translate3d) keeps text and
-    // frame borders razor-sharp at every zoom level instead of stretching a blurry cached bitmap.
-    el.world.style.transform = `translate(${Math.round(vp.x)}px, ${Math.round(vp.y)}px) scale(${vp.zoom})`;
+    // Outer world translates in exact screen px (zero relayout on pure pan!); inner container uses CSS zoom
+    // so Chromium/Skia downscales images with high-quality Lanczos/bicubic resampling instead of bilinear scale().
+    el.world.style.transform = `translate(${Math.round(vp.x)}px, ${Math.round(vp.y)}px)`;
     const zoomText = `${Math.round(vp.zoom * 100)}%`;
     if (el.zoomLabel.textContent !== zoomText) el.zoomLabel.textContent = zoomText;
     const gridSize = Math.max(12, 28 * vp.zoom);
     el.grid.style.transform = `translate3d(${vp.x % gridSize}px, ${vp.y % gridSize}px, 0)`;
 
-    // Update zoom-compensated border thickness, corner radius, selection ring, handle scale, and dot spacing
-    // on the SAME frame as zoom (never runs during pure panning since vp.zoom is unchanged).
+    // Update CSS zoom + zoom-compensated borders, titles, arrows, handles, and dot spacing on the SAME frame as zoom
+    // (never runs during pure panning since vp.zoom is unchanged!).
     if (appliedZoom !== vp.zoom) {
       appliedZoom = vp.zoom;
-      const bw = `${Math.max(1.5, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`;
+      if (el.worldZoom) el.worldZoom.style.zoom = String(vp.zoom);
+      const bw = `${Math.max(0.5, Math.min(18, +(1.8 / vp.zoom).toFixed(2)))}px`;
       const br = `${Math.max(10, Math.min(52, +(14 / vp.zoom).toFixed(1)))}px`;
       const fr = `${Math.max(2, Math.min(16, +(2.5 / vp.zoom).toFixed(1)))}px`;
       const sr = `${Math.max(1.5, Math.min(12, +(2.4 / vp.zoom).toFixed(2)))}px`;
