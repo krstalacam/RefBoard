@@ -84,16 +84,28 @@ class Updater:
             return {"version": _source_version(self.code_dir), "sequence": "0"}
         return read_kv(self.root / "current.txt")
 
+    def running_version(self) -> str:
+        if self.installed and self.code_dir.parent.name == "app":
+            return self.code_dir.name
+        return self.current().get("version") or _source_version(self.code_dir)
+
     def pending(self) -> dict[str, str]:
         return read_kv(self.root / "updates" / "pending.txt") if self.root else {}
 
     def status(self) -> dict[str, Any]:
         cur = self.current()
         pend = self.pending()
+        if pend:
+            state = "ready"
+        else:
+            if self.state == "ready":
+                self.state = "uptodate"
+            state = self.state
         out = {
             "installed": self.installed,
-            "version": cur.get("version", "?"),
-            "state": "ready" if pend else self.state,
+            "version": self.running_version(),
+            "installed_version": cur.get("version", "?"),
+            "state": state,
             "progress": round(self.progress, 3),
             "error": self.error,
             "latest_version": self.latest.get("version"),

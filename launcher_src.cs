@@ -528,20 +528,33 @@ class RefBoardForm : Form {
         return "python.exe";
     }
 
-    private void EnsureServer() {
-        // 1. If preferred port 8765 already hosts RefBoard, reuse it (e.g. second window)
-        if (!IsPortFree(8765) && IsRefBoardHealthy(8765) && ServesThisCopy(8765)) {
-            activePort = 8765;
-            return;
-        }
+    private bool ServesCurrentVersion(string healthBody, string codeDir) {
+        if (string.IsNullOrEmpty(healthBody) || string.IsNullOrEmpty(codeDir)) return false;
+        string expected = Path.GetFullPath(codeDir).TrimEnd('\\').Replace("\\", "\\\\");
+        return healthBody.IndexOf("\"app_dir\"", StringComparison.OrdinalIgnoreCase) >= 0 &&
+               healthBody.IndexOf(expected, StringComparison.OrdinalIgnoreCase) >= 0;
+    }
 
-        // 2. Otherwise pick 8765 (if free) or fallback to next available port
-        activePort = PickFreePort(8765);
-        // Installed: embedded Python + the live app version from current.txt. Source folder: system Python.
+    private void EnsureServer() {
         bool installed = Install.IsInstalled(baseDir);
         var cur = installed ? Install.ReadKv(Path.Combine(baseDir, "current.txt")) : null;
         string py = installed ? Install.PythonExe(baseDir, cur) : FindPython();
         string codeDir = installed ? Install.AppDir(baseDir, cur) : baseDir;
+
+        // 1. If preferred port 8765 already hosts RefBoard for this copy, reuse it only if it runs the current version.
+        if (!IsPortFree(8765) && IsRefBoardHealthy(8765) && ServesThisCopy(8765)) {
+            string health = Install.Health(8765);
+            if (!installed || ServesCurrentVersion(health, codeDir)) {
+                activePort = 8765;
+                return;
+            }
+            // Stale detached server from an older app\<ver> (e.g. started by CLI): stop it and start the current one.
+            Install.StopServerProcesses(baseDir);
+            for (int w = 0; w < 20 && !IsPortFree(8765); w++) Thread.Sleep(100);
+        }
+
+        // 2. Otherwise pick 8765 (if free) or fallback to next available port
+        activePort = PickFreePort(8765);
 
         try {
             var psi = new ProcessStartInfo {

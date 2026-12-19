@@ -75,19 +75,45 @@ def _health_ok(url: str) -> bool:
         return False
 
 
+def _current_server_target() -> tuple[Path, Path]:
+    """Return (python_exe, app_dir) for the live version when installed, else this folder."""
+    py = Path(sys.executable)
+    app_dir = BASE_DIR
+    cur_file = HOME_DIR / "current.txt"
+    if HOME_DIR != BASE_DIR and cur_file.exists():
+        cur = {}
+        try:
+            for line in cur_file.read_text(encoding="utf-8").splitlines():
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    cur[k.strip()] = v.strip()
+        except Exception:
+            cur = {}
+        cand_app = HOME_DIR / cur.get("app", "") if cur.get("app") else None
+        cand_rt = HOME_DIR / cur.get("runtime", "") if cur.get("runtime") else None
+        if cand_app and (cand_app / "server.py").exists():
+            app_dir = cand_app
+        if cand_rt and (cand_rt / "python.exe").exists():
+            py = cand_rt / "python.exe"
+    pyw = py.with_name("pythonw.exe")
+    return (pyw if pyw.exists() else py), app_dir
+
+
 def _start_server() -> None:
     """Starts server.py detached and waits until it answers (max ~15s)."""
     global BASE_URL
-    py = Path(sys.executable)
-    pyw = py.with_name("pythonw.exe")
-    exe = str(pyw if pyw.exists() else py)
+    exe_path, app_dir = _current_server_target()
     flags = 0
     if os.name == "nt":
         flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
     sys.stderr.write("Bilgi: RefBoard sunucusu kapalıydı, başlatılıyor...\n")
+    env = os.environ.copy()
+    if HOME_DIR != BASE_DIR:
+        env["REFBOARD_HOME"] = str(HOME_DIR)
     subprocess.Popen(
-        [exe, str(BASE_DIR / "server.py")],
-        cwd=str(BASE_DIR),
+        [str(exe_path), str(app_dir / "server.py")],
+        cwd=str(app_dir),
+        env=env,
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=flags,
         close_fds=True,

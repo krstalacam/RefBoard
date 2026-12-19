@@ -1937,7 +1937,8 @@ def api_health():
     return {
         "ok": True,
         "app": "refboard",
-        "version": UPDATER.current().get("version", "?"),
+        "version": UPDATER.running_version(),
+        "app_dir": str(BASE_DIR),
         "pid": os.getpid(),
         "home": str(HOME_DIR),
         "default_export_dir": str(EXPORTS_DIR),

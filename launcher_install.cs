@@ -231,6 +231,20 @@ static class Install {
         return Path.Combine(root, Get(cur, "app"));
     }
 
+    // Stops any RefBoard server python/pythonw processes running from <root>\runtime\.
+    public static void StopServerProcesses(string root) {
+        string rtPrefix = Path.Combine(root.TrimEnd('\\'), "runtime") + "\\";
+        foreach (var p in Process.GetProcesses()) {
+            try {
+                string f = p.MainModule.FileName;
+                if (f.StartsWith(rtPrefix, StringComparison.OrdinalIgnoreCase)) {
+                    p.Kill();
+                    p.WaitForExit(1500);
+                }
+            } catch { }
+        }
+    }
+
     // Leftovers of a launcher self-update (the running exe/dlls were renamed, not overwritten).
     public static void CleanOldFiles(string root) {
         try { foreach (string f in Directory.GetFiles(root, "*.old")) { try { File.Delete(f); } catch { } } } catch { }
@@ -387,6 +401,9 @@ class UpdateScreen : StatusScreen {
             }
 
             Ui("Masaüstü uygulaması güncelleniyor…", 85);
+            // Stop any lingering detached server (e.g. CLI-started pythonw.exe from the old version)
+            // so the reopened window always connects to the updated server.
+            Install.StopServerProcesses(root);
             LauncherReplaced = UpdateShell(Path.Combine(newApp, "shell"));
             Install.UpdateRegisteredVersion(root, ver);
 

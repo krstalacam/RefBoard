@@ -2881,6 +2881,13 @@
 
   el.viewport.addEventListener("wheel", (e) => {
     e.preventDefault();
+    if (dragOp?.type === "pan" && dragOp.button === 1 && !(e.buttons & 4)) {
+      cancelPan();
+    }
+    if (e.buttons & 4) {
+      if (dragOp?.type === "pan") flushDragMove();
+      return;
+    }
     if (dragOp?.type === "pan") flushDragMove();
     const rect = el.viewport.getBoundingClientRect();
     const mx = e.clientX - rect.left, my = e.clientY - rect.top;
@@ -4445,7 +4452,8 @@
     try { u = await api("/api/update/status"); } catch (_) { return; }
     lastUpdate = u;
     appVersion = u.version || "";
-    $("aboutMenuDot").classList.toggle("hidden", !(u.installed && u.state === "ready"));
+    const ready = Boolean(u.installed && u.state === "ready" && u.pending_version);
+    $("aboutMenuDot").classList.toggle("hidden", !ready);
     if (!$("aboutModal").classList.contains("hidden")) renderAbout(u);
     if (u.just_updated && !updateToastShown) {
       updateToastShown = true;
@@ -4453,7 +4461,6 @@
       else toast(`Güncelleme kurulamadı, önceki sürümle devam ediliyor: ${u.just_updated.error || ""}`, "error", 7000);
     }
     const pill = $("updatePill");
-    const ready = u.installed && u.state === "ready" && u.pending_version;
     pill.classList.toggle("hidden", !ready);
     if (ready) $("updatePillText").textContent = `Güncelleme hazır: ${u.pending_version}`;
     if (u.installed && (u.state === "idle" || u.state === "checking" || u.state === "downloading")) {
@@ -4481,7 +4488,8 @@
       return;
     }
     btn.classList.remove("hidden");
-    if (u.state === "ready") {
+    const ready = Boolean(u.state === "ready" && u.pending_version);
+    if (ready) {
       label = "Güncelle"; act = "apply"; disabled = false; cls = "pill-blue";
       btn.title = `Yeni sürüm (${u.pending_version}) indirildi. Kurup yeniden başlatmak için tıkla.`;
     } else if (u.state === "downloading") {
