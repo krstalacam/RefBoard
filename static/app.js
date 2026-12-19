@@ -619,6 +619,7 @@
   function setDrawerCollapsed(collapsed) {
     el.leftDrawerWrap.classList.toggle("collapsed", collapsed);
     el.btnReopenLeft.classList.toggle("hidden", !collapsed);
+    syncBoardMedia();
   }
 
   // --- RESIZABLE LEFT DRAWER (#10!) ---
@@ -641,6 +642,7 @@
     document.body.classList.remove("drawer-resizing");
     syncVirtualAssetLayout(false);
     scheduleVisibleAssetPages(0);
+    syncBoardMedia();
   }
 
   // --- THEME (First run follows OS theme; manual choice persists across OS theme changes) ---
@@ -1630,17 +1632,14 @@
   }
 
   const CULL_MIN = 300;
-  const MAX_PLAYING_VIDEOS = 6;
   let mediaIO = null;
-  let hoveredBoardMedia = null;
   const boardMedia = new Set();
   function getMediaIO() {
-    if (!mediaIO) mediaIO = new IntersectionObserver(onMediaVisibility, { root: el.viewport, rootMargin: "250px" });
+    if (!mediaIO) mediaIO = new IntersectionObserver(onMediaVisibility, { root: el.viewport, rootMargin: "40px" });
     return mediaIO;
   }
-  function syncGifMedia(media, cardWidthPx) {
-    const near = media.dataset.nearViewport === "yes";
-    if (!document.hidden && !lightboxOpen() && near && cardWidthPx >= 64) {
+  function syncGifMedia(media, onScreen, cardWidthPx) {
+    if (!document.hidden && !lightboxOpen() && onScreen && cardWidthPx >= 24) {
       upgradeImg(media, media.dataset.animUrl);
     } else if (document.hidden && media.dataset.still) {
       // Only revert to still when tab/app is hidden — never on pan or zoom so GIFs never restart to frame 0!
@@ -1653,38 +1652,26 @@
     const vp = state.board.viewport;
     const vw = el.viewport.clientWidth || 1280;
     const vh = el.viewport.clientHeight || 720;
-    const vcx = vw * 0.5, vcy = vh * 0.5;
-    const videoCandidates = [];
+    const leftEdge = el.leftDrawerWrap.classList.contains("collapsed") ? 0 : getDrawerWidth() + 12;
 
     for (const media of boardMedia) {
       if (!media.isConnected) continue;
       const card = media.parentElement;
-      const w = card ? parseFloat(card.style.width) * vp.zoom : 0;
+      if (!card) continue;
+      const x = (parseFloat(card.style.left) || 0) * vp.zoom + vp.x;
+      const y = (parseFloat(card.style.top) || 0) * vp.zoom + vp.y;
+      const w = (parseFloat(card.style.width) || 0) * vp.zoom;
+      const h = (parseFloat(card.style.height) || 0) * vp.zoom;
+      const onScreen = x + w > leftEdge && x < vw && y + h > 0 && y < vh;
       if (media.tagName !== "VIDEO") {
-        syncGifMedia(media, w);
+        syncGifMedia(media, onScreen, w);
         continue;
       }
-      const near = media.dataset.nearViewport === "yes";
-      if (!blocked && near && w >= 64) {
-        const x = (parseFloat(card.style.left) || 0) * vp.zoom + vp.x + w * 0.5;
-        const h = (parseFloat(card.style.height) || 0) * vp.zoom;
-        const y = (parseFloat(card.style.top) || 0) * vp.zoom + vp.y + h * 0.5;
-        const dist2 = (x - vcx) * (x - vcx) + (y - vcy) * (y - vcy);
-        const prio = (media === hoveredBoardMedia ? -2e12 : 0) + (card.classList.contains("selected") ? -1e12 : 0) + dist2;
-        videoCandidates.push({ media, prio });
-      } else if (!media.paused) {
-        media.pause();
-      }
-    }
-
-    videoCandidates.sort((a, b) => a.prio - b.prio);
-    for (let i = 0; i < videoCandidates.length; i++) {
-      const media = videoCandidates[i].media;
-      if (i < MAX_PLAYING_VIDEOS) {
+      if (!blocked && onScreen && w >= 24) {
         if (!media.getAttribute("src")) media.src = media.dataset.videoUrl;
         if (media.paused) media.play().catch(() => {});
       } else if (!media.paused) {
-        // Pause in place at exact currentTime (never resets to 0!)
+        // Off-screen videos pause in place at exact currentTime (never resets to 0!)
         media.pause();
       }
     }
@@ -1764,15 +1751,6 @@
           img.playsInline = true; img.preload = "none"; img.disablePictureInPicture = true; img.draggable = false;
           img.dataset.videoUrl = asset.url;
           if (asset.thumb_url) img.poster = asset.thumb_url;
-          div.addEventListener("pointerenter", () => {
-            if (hoveredBoardMedia !== img) {
-              hoveredBoardMedia = img;
-              if (!canvasMoving) syncBoardMedia();
-            }
-          });
-          div.addEventListener("pointerleave", () => {
-            if (hoveredBoardMedia === img) hoveredBoardMedia = null;
-          });
         } else {
           img = document.createElement("img");
           img.decoding = "async";
@@ -1838,7 +1816,6 @@
       if (media) {
         mediaIO?.unobserve(media);
         boardMedia.delete(media);
-        if (hoveredBoardMedia === media) hoveredBoardMedia = null;
         if (media.tagName === "VIDEO") media.pause();
         delete media.dataset.pendingSrc;
       }
