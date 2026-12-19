@@ -1261,7 +1261,7 @@
   }
 
   let canvasMoving = false, canvasIdleTimer = null, viewportFrame = 0;
-  let settledZoom = null;
+  let appliedZoom = null;
   let lastFrameBw = "", lastFrameBr = "", lastFbRing = "", lastGridSize = "";
   function noteCanvasMotion() {
     if (!canvasMoving) {
@@ -1289,26 +1289,30 @@
   }
   function applyViewportTransform() {
     const vp = state.board.viewport;
-    el.world.style.transform = `translate3d(${Math.round(vp.x)}px, ${Math.round(vp.y)}px, 0) scale(${vp.zoom})`;
+    // 2D translate + scale (no forced GPU layer snapshot via will-change/translate3d) keeps text and
+    // frame borders razor-sharp at every zoom level instead of stretching a blurry cached bitmap.
+    el.world.style.transform = `translate(${Math.round(vp.x)}px, ${Math.round(vp.y)}px) scale(${vp.zoom})`;
     const zoomText = `${Math.round(vp.zoom * 100)}%`;
     if (el.zoomLabel.textContent !== zoomText) el.zoomLabel.textContent = zoomText;
-    // Move the cached dot layer while interacting; repaint it at the final grid spacing.
-    const gridSize = Math.max(12, 28 * ((canvasMoving && settledZoom) || vp.zoom));
+    const gridSize = Math.max(12, 28 * vp.zoom);
     el.grid.style.transform = `translate3d(${vp.x % gridSize}px, ${vp.y % gridSize}px, 0)`;
+
+    // Update zoom-compensated border thickness, corner radius, and dot spacing on the SAME frame as zoom
+    // (never runs during pure panning since vp.zoom is unchanged; eliminates the post-zoom pop/snap!).
+    if (appliedZoom !== vp.zoom) {
+      appliedZoom = vp.zoom;
+      const bw = `${Math.max(1.5, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`;
+      const br = `${Math.max(10, Math.min(52, +(14 / vp.zoom).toFixed(1)))}px`;
+      const fr = `${Math.max(2, Math.min(16, +(2.5 / vp.zoom).toFixed(1)))}px`;
+      const gs = `${gridSize.toFixed(1)}px ${gridSize.toFixed(1)}px`;
+      if (bw !== lastFrameBw) { lastFrameBw = bw; el.world.style.setProperty("--frame-bw", bw); }
+      if (br !== lastFrameBr) { lastFrameBr = br; el.world.style.setProperty("--frame-br", br); }
+      if (fr !== lastFbRing) { lastFbRing = fr; el.world.style.setProperty("--fb-ring", fr); }
+      if (gs !== lastGridSize) { lastGridSize = gs; el.grid.style.backgroundSize = gs; }
+    }
     if (canvasMoving) return;
     scheduleSrcUpgrade();
     if (state.board.items.length > CULL_MIN) scheduleCull();
-    if (settledZoom === vp.zoom) return;
-    settledZoom = vp.zoom;
-    // Frame outlines and feedback rings keep a nearly constant thickness on screen.
-    const bw = `${Math.max(2, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`;
-    const br = `${Math.max(18, Math.min(72, +(14 / vp.zoom).toFixed(1)))}px`;
-    const fr = `${Math.max(2, Math.min(16, +(2.5 / vp.zoom).toFixed(1)))}px`;
-    const gs = `${gridSize.toFixed(1)}px ${gridSize.toFixed(1)}px`;
-    if (bw !== lastFrameBw) { lastFrameBw = bw; el.world.style.setProperty("--frame-bw", bw); }
-    if (br !== lastFrameBr) { lastFrameBr = br; el.world.style.setProperty("--frame-br", br); }
-    if (fr !== lastFbRing) { lastFbRing = fr; el.world.style.setProperty("--fb-ring", fr); }
-    if (gs !== lastGridSize) { lastGridSize = gs; el.grid.style.backgroundSize = gs; }
   }
 
   function applyGrayscaleAll() {
