@@ -1358,6 +1358,7 @@
   let canvasMoving = false, canvasIdleTimer = null, viewportFrame = 0;
   let appliedZoom = null;
   let lastFrameBw = "", lastFrameBr = "", lastFbRing = "", lastSelRing = "", lastHoverRing = "", lastHandleScale = "", lastGridSize = "";
+  let lastTitleSz = "", lastHeadGap = "", lastHeadingSz = "", lastArrowSw = "", lastArrowDash = "", lastMicroOp = "";
   function noteCanvasMotion() {
     if (!canvasMoving) {
       canvasMoving = true;
@@ -1402,6 +1403,14 @@
       const sr = `${Math.max(1.5, Math.min(12, +(2.4 / vp.zoom).toFixed(2)))}px`;
       const hr = `${Math.max(1.2, Math.min(8, +(1.8 / vp.zoom).toFixed(2)))}px`;
       const hs = `${Math.max(0.45, Math.min(3.6, +(1 / vp.zoom).toFixed(3)))}`;
+      const tsz = `${Math.max(26, Math.min(54, +(12.5 / vp.zoom).toFixed(1)))}px`;
+      const hgap = `${Math.max(10, Math.min(22, +(4.5 / vp.zoom).toFixed(1)))}px`;
+      const hsz = `${Math.max(28, Math.min(46, +(12.5 / vp.zoom).toFixed(1)))}px`;
+      const asw = `${Math.max(2.6, Math.min(6.5, +(1.6 / vp.zoom).toFixed(2)))}px`;
+      const dA = Math.max(8, Math.min(18, +(4.2 / vp.zoom).toFixed(1)));
+      const dB = Math.max(6, Math.min(14, +(3.2 / vp.zoom).toFixed(1)));
+      const adash = `${dA} ${dB}`;
+      const mop = `${Math.max(0, Math.min(1, +((vp.zoom - 0.28) / 0.14).toFixed(2)))}`;
       const gs = `${gridSize.toFixed(1)}px ${gridSize.toFixed(1)}px`;
       if (bw !== lastFrameBw) { lastFrameBw = bw; el.world.style.setProperty("--frame-bw", bw); }
       if (br !== lastFrameBr) { lastFrameBr = br; el.world.style.setProperty("--frame-br", br); }
@@ -1409,6 +1418,12 @@
       if (sr !== lastSelRing) { lastSelRing = sr; el.world.style.setProperty("--sel-ring", sr); }
       if (hr !== lastHoverRing) { lastHoverRing = hr; el.world.style.setProperty("--hover-ring", hr); }
       if (hs !== lastHandleScale) { lastHandleScale = hs; el.world.style.setProperty("--handle-scale", hs); }
+      if (tsz !== lastTitleSz) { lastTitleSz = tsz; el.world.style.setProperty("--frame-title-size", tsz); }
+      if (hgap !== lastHeadGap) { lastHeadGap = hgap; el.world.style.setProperty("--frame-head-gap", hgap); }
+      if (hsz !== lastHeadingSz) { lastHeadingSz = hsz; el.world.style.setProperty("--heading-size", hsz); }
+      if (asw !== lastArrowSw) { lastArrowSw = asw; el.world.style.setProperty("--arrow-sw", asw); }
+      if (adash !== lastArrowDash) { lastArrowDash = adash; el.world.style.setProperty("--arrow-dash", adash); }
+      if (mop !== lastMicroOp) { lastMicroOp = mop; el.world.style.setProperty("--micro-text-op", mop); }
       if (gs !== lastGridSize) { lastGridSize = gs; el.grid.style.backgroundSize = gs; }
     }
     if (canvasMoving) return;
@@ -1531,10 +1546,10 @@
 
     let inner = `
       <defs>
-        <marker id="arrowhead" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+        <marker id="arrowhead" markerUnits="userSpaceOnUse" markerWidth="30" markerHeight="21" refX="9" refY="3.5" viewBox="0 0 10 7" orient="auto">
           <polygon points="0 0, 10 3.5, 0 7" fill="#60a5fa" />
         </marker>
-        <marker id="arrowhead-live" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto">
+        <marker id="arrowhead-live" markerUnits="userSpaceOnUse" markerWidth="30" markerHeight="21" refX="9" refY="3.5" viewBox="0 0 10 7" orient="auto">
           <polygon points="0 0, 10 3.5, 0 7" fill="#f0b93a" />
         </marker>
       </defs>
@@ -1582,7 +1597,7 @@
         ly = 0.125 * y1 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y2;
       }
       inner += `
-        <path d="${d}" fill="none" stroke="rgba(96,165,250,0.62)" stroke-width="3" stroke-dasharray="8 6" marker-end="url(#arrowhead)" />
+        <path class="arrow-line" d="${d}" fill="none" stroke="rgba(96,165,250,0.68)" marker-end="url(#arrowhead)" />
         <path class="arrow-hit" data-arrow-id="${arr.id}" d="${d}" fill="none" stroke="transparent" stroke-width="24" />
       `;
       if (arr.label) {

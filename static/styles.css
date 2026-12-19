@@ -719,7 +719,7 @@ body.asset-dragging .v-scrollbar {
 .canvas-viewport.panning { cursor: grabbing !important; }
 .canvas-viewport.space-pan { cursor: grab !important; }
 
-.canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; text-rendering: geometricPrecision; }
 .canvas-viewport.grayscale-all .canvas-item img,
 .canvas-viewport.grayscale-all .canvas-item video { filter: grayscale(100%); }
 .icon-btn.active {
@@ -729,8 +729,9 @@ body.asset-dragging .v-scrollbar {
 }
 .layer { position: absolute; top: 0; left: 0; }
 .arrows-layer { position: absolute; top: 0; left: 0; overflow: visible; pointer-events: none; width: 1px; height: 1px; }
+.arrow-line { stroke-width: var(--arrow-sw, 3px); stroke-dasharray: var(--arrow-dash, 8 6); }
 .arrow-hit { pointer-events: stroke; cursor: pointer; }
-.arrow-label-group { pointer-events: all; cursor: pointer; }
+.arrow-label-group { pointer-events: all; cursor: pointer; opacity: var(--micro-text-op, 1); transition: opacity 0.14s ease; }
 
 /* Pure color-neutral gallery interior with independent opacity (#5) + zoom-compensated crisp border (#1) + no hover flash (#4) */
 .canvas-frame {
@@ -752,19 +753,31 @@ body.asset-dragging .v-scrollbar {
 
 .frame-floating-head {
   position: absolute;
-  bottom: calc(100% + 10px);
+  bottom: calc(100% + var(--frame-head-gap, 10px));
   left: 2px; right: 2px;
   display: flex; align-items: center; justify-content: space-between;
-  gap: 12px; cursor: grab; padding: 4px 6px; border-radius: 10px;
+  gap: calc(var(--frame-title-size, 26px) * 0.42);
+  cursor: grab; padding: 4px 6px; border-radius: 10px;
 }
 .frame-floating-head:active { cursor: grabbing; }
-.frame-title-group { display: inline-flex; align-items: center; gap: 11px; min-width: 0; }
-.frame-color-dot { width: 12px; height: 12px; border-radius: 99px; background: var(--frame-color, #4ea8de); flex-shrink: 0; }
-.frame-title { font-size: 26px; font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -0.2px; }
+.frame-title-group { display: inline-flex; align-items: center; gap: calc(var(--frame-title-size, 26px) * 0.4); min-width: 0; }
+.frame-color-dot {
+  width: calc(var(--frame-title-size, 26px) * 0.45);
+  height: calc(var(--frame-title-size, 26px) * 0.45);
+  border-radius: 99px; background: var(--frame-color, #4ea8de); flex-shrink: 0;
+}
+.frame-title {
+  font-size: var(--frame-title-size, 26px);
+  font-weight: 700; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: -0.2px;
+}
 .frame-count-pill {
   display: inline-flex; align-items: center; justify-content: center;
-  height: 26px; min-width: 28px; padding: 0 10px; border-radius: 99px;
-  font-size: 14px; font-weight: 700;
+  height: var(--frame-title-size, 26px);
+  min-width: calc(var(--frame-title-size, 26px) * 1.08);
+  padding: 0 calc(var(--frame-title-size, 26px) * 0.36);
+  border-radius: 99px;
+  font-size: calc(var(--frame-title-size, 26px) * 0.54);
+  font-weight: 700;
   background: color-mix(in srgb, var(--frame-color, #4ea8de) 18%, var(--surface-solid));
   color: var(--text);
   border: 1px solid color-mix(in srgb, var(--frame-color, #4ea8de) 42%, transparent);
@@ -774,7 +787,8 @@ body.asset-dragging .v-scrollbar {
   width: 34px; height: 34px; border-radius: 10px;
   border: 1px solid var(--border); background: var(--surface); color: var(--text-muted);
   cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
-  opacity: 0.55; flex-shrink: 0;
+  opacity: calc(0.55 * var(--micro-text-op, 1)); flex-shrink: 0;
+  transition: opacity 0.14s ease;
 }
 .canvas-frame.selected .frame-more-btn,
 .frame-more-btn:hover { opacity: 1; background: var(--surface-hover); color: var(--text); }
@@ -783,7 +797,8 @@ body.asset-dragging .v-scrollbar {
   padding: 16px 20px 6px;
   font-size: 15px;
   color: var(--text-muted);
-  opacity: 0.78;
+  opacity: calc(0.78 * var(--micro-text-op, 1));
+  transition: opacity 0.14s ease;
   pointer-events: none;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
@@ -893,7 +908,7 @@ body.asset-dragging .v-scrollbar {
   border-bottom: 2px solid rgba(148, 163, 184, 0.35);
 }
 .canvas-note.canvas-heading .note-content {
-  font-size: 28px; font-weight: 700; line-height: 1.25; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+  font-size: var(--heading-size, 28px); font-weight: 700; line-height: 1.22; overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
 }
 .canvas-note.canvas-heading.selected {
   border-color: var(--select-ring); box-shadow: 0 0 0 2px rgba(96, 165, 250, 0.25);
