@@ -79,6 +79,7 @@
     assetBoardFilter: "",
     selectedAssetIds: new Set(),
     lastSelectedAssetId: null,
+    lastSelectedAssetIdx: null,
 
     selectedItemIds: new Set(),
     selectedNoteIds: new Set(),
@@ -138,6 +139,7 @@
     btnToggleTheme: $("btnToggleTheme"),
     themeToggleLabel: $("themeToggleLabel"),
 
+    floatTopLeft: $("floatTopLeft"),
     leftDrawerWrap: $("leftDrawerWrap"),
     btnCollapseLeft: $("btnCollapseLeft"),
     btnReopenLeft: $("btnReopenLeft"),
@@ -150,7 +152,11 @@
     btnPlaceSelectedAssets: $("btnPlaceSelectedAssets"),
     btnDeleteSelectedAssets: $("btnDeleteSelectedAssets"),
     btnClearAssetSel: $("btnClearAssetSel"),
+    assetGridWrap: $("assetGridWrap"),
     assetGrid: $("assetGrid"),
+    assetScrollbar: $("assetScrollbar"),
+    assetScrollThumb: $("assetScrollThumb"),
+    assetScrollTip: $("assetScrollTip"),
 
     viewport: $("canvasViewport"),
     grid: $("canvasGrid"),
@@ -563,14 +569,20 @@
     return { x: (clientX - rect.left - vp.x) / vp.zoom, y: (clientY - rect.top - vp.y) / vp.zoom };
   }
 
+  let currentDrawerW = 270;
   function getDrawerWidth() {
-    const v = parseInt(getComputedStyle(document.documentElement).getPropertyValue("--drawer-w"), 10);
-    return Number.isFinite(v) ? v : 270;
+    return currentDrawerW;
   }
 
   function setDrawerWidth(px) {
-    const clamped = Math.max(230, Math.min(720, Math.round(px)));
-    document.documentElement.style.setProperty("--drawer-w", `${clamped}px`);
+    const maxW = Math.min(720, Math.max(280, window.innerWidth - 160));
+    const clamped = Math.max(230, Math.min(maxW, Math.round(px)));
+    if (clamped === currentDrawerW) return;
+    currentDrawerW = clamped;
+    // Scope width directly to drawer + top-left bar (never mutate :root, which would restyle the entire canvas!)
+    el.leftDrawerWrap.style.setProperty("--drawer-w", `${clamped}px`);
+    if (el.floatTopLeft) el.floatTopLeft.style.width = `${Math.min(clamped, 360)}px`;
+    syncVirtualAssetLayout(true);
   }
   // FIX #1: Always start at clean default width on page load (do not persist stretched width)
 
@@ -614,9 +626,22 @@
   el.drawerResizer.addEventListener("mousedown", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    drawerResizeOp = { startX: e.clientX, startW: getDrawerWidth() };
+    drawerResizeOp = {
+      startX: e.clientX,
+      startW: getDrawerWidth(),
+      anchorIdx: getTopVisibleAssetIndex(),
+    };
     el.drawerResizer.classList.add("resizing");
+    document.body.classList.add("drawer-resizing");
   });
+  function endDrawerResize() {
+    if (!drawerResizeOp) return;
+    drawerResizeOp = null;
+    el.drawerResizer.classList.remove("resizing");
+    document.body.classList.remove("drawer-resizing");
+    syncVirtualAssetLayout(false);
+    scheduleVisibleAssetPages(0);
+  }
 
   // --- THEME (First run follows OS theme; manual choice persists across OS theme changes) ---
   const themeMedia = window.matchMedia ? window.matchMedia("(prefers-color-scheme: light)") : null;
@@ -819,12 +844,12 @@
   // Health & External AI-edit live sync polling (boards, projects & assets update without refresh)
   let boardPoll = false;
   setInterval(async () => {
-    if (!state.activeProjectId || boardPoll || canvasMoving || dragOp) return;
+    if (!state.activeProjectId || boardPoll || canvasMoving || dragOp || drawerResizeOp || libThumbDrag) return;
     boardPoll = true;
     const project = state.activeProjectId;
     try {
       const res = await api(`/api/projects/${project}/board/rev`);
-      if (state.activeProjectId !== project || canvasMoving || dragOp) return;
+      if (state.activeProjectId !== project || canvasMoving || dragOp || drawerResizeOp || libThumbDrag) return;
       showAgentBanner(res.agent);
       if (res.assets_rev != null && state.assetsRev != null && res.assets_rev !== state.assetsRev) {
         await loadAssets();
@@ -842,7 +867,7 @@
           return;
         }
       }
-      const busy = () => state.activeProjectId !== project || state.saving || state.editingNoteId || dragOp || canvasMoving;
+      const busy = () => state.activeProjectId !== project || state.saving || state.editingNoteId || dragOp || canvasMoving || drawerResizeOp || libThumbDrag;
       if (!busy() && res.rev != null && state.boardRev != null && res.rev !== state.boardRev) {
         if (state.isDirty) {
           await saveBoardNow();
@@ -872,12 +897,24 @@
     } catch (_) {}
   }
 
-  // --- LIBRARY (paged: the server filters/searches/counts, the app only ever holds the pages it has shown) ---
+  // --- LIBRARY (virtualized sparse pages: constant total height = zero scrollbar jump, ~30 DOM cards max!) ---
   const ASSET_PAGE = 200;
+  const LIB_PAD_TOP = 10, LIB_PAD_BOTTOM = 10, LIB_PAD_LEFT = 10, LIB_PAD_RIGHT = 16;
+  const LIB_GAP = 8, LIB_MIN_COL_W = 110, LIB_ROW_H = 112, LIB_STRIDE = LIB_ROW_H + LIB_GAP;
+  const LIB_MIN_THUMB_H = 64;
   let assetLoadSeq = 0;
   let assetListReady = false;
-  let moreAssetsSeq = -1;
   let assetQueryKey = "";
+  const assetSlots = new Map();
+  const fetchedAssetPages = new Set();
+  const pendingAssetPages = new Set();
+  const renderedAssetCards = new Map();
+  let assetSpacerEl = null;
+  let libCols = 2, libCardW = 110, libTotalRows = 0;
+  let libScrollFrame = 0;
+  let libPageFetchTimer = null;
+  let libThumbDrag = null;
+  let libLayoutDirty = true;
 
   function assetQuery(offset, limit) {
     const p = new URLSearchParams({ offset: String(offset), limit: String(limit) });
@@ -889,6 +926,22 @@
     const q = state.assetSearch.trim();
     if (q) p.set("q", q);
     return p.toString();
+  }
+
+  function getTopVisibleAssetIndex() {
+    if (!state.assetsMatched || !el.assetGrid) return 0;
+    const row = Math.max(0, Math.floor((el.assetGrid.scrollTop - LIB_PAD_TOP) / LIB_STRIDE));
+    return Math.min(state.assetsMatched - 1, row * Math.max(1, libCols));
+  }
+
+  function getLoadedAssetsOrdered() {
+    const out = [];
+    const keys = Array.from(assetSlots.keys()).sort((a, b) => a - b);
+    for (const k of keys) {
+      const a = assetSlots.get(k);
+      if (a) out.push(a);
+    }
+    return out;
   }
 
   function renderAssetFilterChips() {
@@ -959,12 +1012,12 @@
     scheduleVideoPosters();
   }
 
-  // Reload what the library already shows (after an import, delete, poster…), keeping the scroll position.
+  // Reload library metadata + page 0 (after an import, delete, external change…), keeping scroll position.
   async function loadAssets() {
     clearTimeout(restartTimer);
+    clearTimeout(libPageFetchTimer);
     const seq = ++assetLoadSeq;
-    const limit = Math.min(2000, Math.max(ASSET_PAGE, state.assets.length));
-    const query = assetQuery(0, limit);
+    const query = assetQuery(0, ASSET_PAGE);
     assetListReady = false;
     try {
       const res = await api(`/api/assets?${query}`);
@@ -975,19 +1028,31 @@
     }
   }
 
+  function clearLibraryCache() {
+    assetSlots.clear();
+    fetchedAssetPages.clear();
+    pendingAssetPages.clear();
+    clearTimeout(libPageFetchTimer);
+    for (const card of renderedAssetCards.values()) cleanupAssetCard(card);
+    renderedAssetCards.clear();
+  }
+
   function applyAssetPage(res, keepScroll) {
     const st = keepScroll ? el.assetGrid.scrollTop : 0;
     if (res.assets_rev != null) state.assetsRev = res.assets_rev;
     state.assetsTotal = res.total ?? 0;
     state.assetsMatched = res.matched ?? (res.assets || []).length;
     state.assetFacets = res.facets || state.assetFacets;
-    state.assets = res.assets || [];
+    clearLibraryCache();
+    const list = res.assets || [];
+    state.assets = list;
+    for (let i = 0; i < list.length; i++) assetSlots.set(i, list[i]);
+    if (list.length > 0 || state.assetsMatched === 0) fetchedAssetPages.add(0);
     assetQueryKey = assetQuery(0, ASSET_PAGE);
     assetListReady = true;
-    takeAssets(state.assets);
+    takeAssets(list);
     renderAssetFilterChips();
-    renderAssetGrid();
-    if (keepScroll) el.assetGrid.scrollTop = st;
+    resetVirtualAssetGrid(st);
     renderBoardStats();
   }
 
@@ -995,10 +1060,13 @@
   let restartTimer = null;
   function restartAssetList(delay = 0) {
     clearTimeout(restartTimer);
+    clearTimeout(libPageFetchTimer);
+    state.lastSelectedAssetIdx = null;
     const seq = ++assetLoadSeq;
     assetListReady = false;
     restartTimer = setTimeout(async () => {
       state.assets = [];
+      clearLibraryCache();
       el.assetGrid.scrollTop = 0;
       try {
         const res = await api(`/api/assets?${assetQuery(0, ASSET_PAGE)}`);
@@ -1007,26 +1075,50 @@
     }, delay);
   }
 
-  async function loadMoreAssets() {
-    const seq = assetLoadSeq;
-    if (!assetListReady || moreAssetsSeq === seq || state.assets.length >= state.assetsMatched) return;
+  async function fetchAssetPage(pageIdx, seq) {
+    if (!assetListReady || seq !== assetLoadSeq || pageIdx < 0) return;
+    const offset = pageIdx * ASSET_PAGE;
+    if (offset >= state.assetsMatched) return;
+    if (fetchedAssetPages.has(pageIdx) || pendingAssetPages.has(pageIdx)) return;
     if (assetQueryKey !== assetQuery(0, ASSET_PAGE)) { restartAssetList(); return; }
-    moreAssetsSeq = seq;
+    pendingAssetPages.add(pageIdx);
     try {
-      const res = await api(`/api/assets?${assetQuery(state.assets.length, ASSET_PAGE)}`);
+      const res = await api(`/api/assets?${assetQuery(offset, ASSET_PAGE)}`);
       if (seq !== assetLoadSeq) return;
       if (res.assets_rev !== state.assetsRev) { await loadAssets(); return; }
       const fresh = res.assets || [];
       state.assetsMatched = res.matched ?? state.assetsMatched;
-      state.assets = state.assets.concat(fresh);
+      for (let i = 0; i < fresh.length; i++) assetSlots.set(offset + i, fresh[i]);
+      fetchedAssetPages.add(pageIdx);
       takeAssets(fresh);
-      renderAssetGrid({ append: fresh });
-    } catch (_) { /* retried on the next scroll */ }
-    finally { if (moreAssetsSeq === seq) moreAssetsSeq = -1; }
+      state.assets = getLoadedAssetsOrdered();
+      renderVirtualAssets(true);
+    } catch (_) { /* retried on next scroll */ }
+    finally { pendingAssetPages.delete(pageIdx); }
   }
+
+  function scheduleVisibleAssetPages(delayMs = 0) {
+    clearTimeout(libPageFetchTimer);
+    if (!assetListReady || state.assetsMatched <= 0) return;
+    const run = () => {
+      const seq = assetLoadSeq;
+      const { startIdx, endIdx } = getVisibleAssetRange();
+      if (endIdx < startIdx) return;
+      const p0 = Math.floor(startIdx / ASSET_PAGE);
+      const p1 = Math.floor(endIdx / ASSET_PAGE);
+      for (let p = p0; p <= p1; p++) fetchAssetPage(p, seq);
+    };
+    if (delayMs <= 0) run();
+    else libPageFetchTimer = setTimeout(run, delayMs);
+  }
+
   el.assetGrid.addEventListener("scroll", () => {
-    const g = el.assetGrid;
-    if (g.clientHeight > 0 && g.scrollTop + g.clientHeight > g.scrollHeight - 700) loadMoreAssets();
+    if (!libScrollFrame) {
+      libScrollFrame = requestAnimationFrame(() => {
+        libScrollFrame = 0;
+        renderVirtualAssets(false);
+      });
+    }
   }, { passive: true });
 
   // The board only needs the library entries of its own images (never the whole library).
@@ -1103,6 +1195,9 @@
         state.assetsById[id] = updated;
         const i = state.assets.findIndex((asset) => asset.id === id);
         if (i >= 0) state.assets[i] = updated;
+        for (const [slotIdx, slotAsset] of assetSlots) {
+          if (slotAsset && slotAsset.id === id) { assetSlots.set(slotIdx, updated); break; }
+        }
         const card = el.assetGrid.querySelector(`[data-asset-id="${CSS.escape(id)}"] img`);
         if (card) card.src = updated.thumb_url;
         for (const video of el.itemsLayer.querySelectorAll("video")) {
@@ -1257,12 +1352,12 @@
         if (generation !== srcUpgradeGeneration || canvasMoving || lightboxOpen()) return;
         await Promise.all(visibleImages.slice(i, i + 3).map(({ img, url }) => img.isConnected && upgradeImg(img, url)));
       }
-    }, 180);
+    }, 50);
   }
 
   let canvasMoving = false, canvasIdleTimer = null, viewportFrame = 0;
   let appliedZoom = null;
-  let lastFrameBw = "", lastFrameBr = "", lastFbRing = "", lastGridSize = "";
+  let lastFrameBw = "", lastFrameBr = "", lastFbRing = "", lastSelRing = "", lastHoverRing = "", lastHandleScale = "", lastGridSize = "";
   function noteCanvasMotion() {
     if (!canvasMoving) {
       canvasMoving = true;
@@ -1297,17 +1392,23 @@
     const gridSize = Math.max(12, 28 * vp.zoom);
     el.grid.style.transform = `translate3d(${vp.x % gridSize}px, ${vp.y % gridSize}px, 0)`;
 
-    // Update zoom-compensated border thickness, corner radius, and dot spacing on the SAME frame as zoom
-    // (never runs during pure panning since vp.zoom is unchanged; eliminates the post-zoom pop/snap!).
+    // Update zoom-compensated border thickness, corner radius, selection ring, handle scale, and dot spacing
+    // on the SAME frame as zoom (never runs during pure panning since vp.zoom is unchanged).
     if (appliedZoom !== vp.zoom) {
       appliedZoom = vp.zoom;
       const bw = `${Math.max(1.5, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`;
       const br = `${Math.max(10, Math.min(52, +(14 / vp.zoom).toFixed(1)))}px`;
       const fr = `${Math.max(2, Math.min(16, +(2.5 / vp.zoom).toFixed(1)))}px`;
+      const sr = `${Math.max(1.5, Math.min(12, +(2.4 / vp.zoom).toFixed(2)))}px`;
+      const hr = `${Math.max(1.2, Math.min(8, +(1.8 / vp.zoom).toFixed(2)))}px`;
+      const hs = `${Math.max(0.45, Math.min(3.6, +(1 / vp.zoom).toFixed(3)))}`;
       const gs = `${gridSize.toFixed(1)}px ${gridSize.toFixed(1)}px`;
       if (bw !== lastFrameBw) { lastFrameBw = bw; el.world.style.setProperty("--frame-bw", bw); }
       if (br !== lastFrameBr) { lastFrameBr = br; el.world.style.setProperty("--frame-br", br); }
       if (fr !== lastFbRing) { lastFbRing = fr; el.world.style.setProperty("--fb-ring", fr); }
+      if (sr !== lastSelRing) { lastSelRing = sr; el.world.style.setProperty("--sel-ring", sr); }
+      if (hr !== lastHoverRing) { lastHoverRing = hr; el.world.style.setProperty("--hover-ring", hr); }
+      if (hs !== lastHandleScale) { lastHandleScale = hs; el.world.style.setProperty("--handle-scale", hs); }
       if (gs !== lastGridSize) { lastGridSize = gs; el.grid.style.backgroundSize = gs; }
     }
     if (canvasMoving) return;
@@ -1649,7 +1750,10 @@
           img.dataset.videoUrl = asset.url;
           if (asset.thumb_url) img.poster = asset.thumb_url;
           div.addEventListener("pointerenter", () => {
-            if (hoveredBoardMedia !== img) { hoveredBoardMedia = img; syncBoardMedia(); }
+            if (hoveredBoardMedia !== img) {
+              hoveredBoardMedia = img;
+              if (!canvasMoving) syncBoardMedia();
+            }
           });
           div.addEventListener("pointerleave", () => {
             if (hoveredBoardMedia === img) hoveredBoardMedia = null;
@@ -1804,11 +1908,381 @@
     }
   }
 
-  // Cards in the grid only reflect state that can change without a reload: selection and "already on the board".
+  function cleanupAssetCard(card) {
+    if (!card) return;
+    if (card._hoverTimer) { clearTimeout(card._hoverTimer); card._hoverTimer = null; }
+    const thumbImg = card.querySelector("img");
+    if (thumbImg) delete thumbImg.dataset.hoverUrl;
+    const v = card.querySelector("video");
+    if (v) { v.pause(); v.removeAttribute("src"); v.load(); v.remove(); }
+    card.remove();
+  }
+
+  function computeVirtualAssetMetrics() {
+    const gridW = el.assetGrid.clientWidth || Math.max(200, getDrawerWidth() - 2);
+    const innerW = Math.max(LIB_MIN_COL_W, gridW - LIB_PAD_LEFT - LIB_PAD_RIGHT);
+    const cols = Math.max(1, Math.floor((innerW + LIB_GAP) / (LIB_MIN_COL_W + LIB_GAP)));
+    const cardW = (innerW - (cols - 1) * LIB_GAP) / cols;
+    const total = Math.max(0, state.assetsMatched || 0);
+    const totalRows = total > 0 ? Math.ceil(total / cols) : 0;
+    const totalH = totalRows > 0
+      ? LIB_PAD_TOP + LIB_PAD_BOTTOM + totalRows * LIB_ROW_H + (totalRows - 1) * LIB_GAP
+      : 0;
+    return { cols, cardW, total, totalRows, totalH };
+  }
+
+  function getVisibleAssetRange() {
+    const total = Math.max(0, state.assetsMatched || 0);
+    if (!total || !libTotalRows) return { startIdx: 0, endIdx: -1 };
+    const st = el.assetGrid.scrollTop;
+    const vh = el.assetGrid.clientHeight || 600;
+    const firstRow = Math.max(0, Math.floor((st - LIB_PAD_TOP) / LIB_STRIDE) - 2);
+    const lastRow = Math.min(libTotalRows - 1, Math.ceil((st + vh - LIB_PAD_TOP) / LIB_STRIDE) + 2);
+    return {
+      startIdx: firstRow * libCols,
+      endIdx: Math.min(total - 1, (lastRow + 1) * libCols - 1),
+    };
+  }
+
+  function updateAssetScrollbar() {
+    const track = el.assetScrollbar;
+    const thumb = el.assetScrollThumb;
+    if (!track || !thumb) return;
+    const viewH = el.assetGrid.clientHeight;
+    const scrollH = el.assetGrid.scrollHeight;
+    const maxScroll = Math.max(0, scrollH - viewH);
+    const trackH = track.clientHeight || Math.max(0, viewH - 8);
+    if (maxScroll <= 1 || trackH <= 0 || state.assetsMatched <= 0) {
+      track.classList.add("hidden");
+      return;
+    }
+    track.classList.remove("hidden");
+    const rawThumbH = Math.round((viewH / scrollH) * trackH);
+    const thumbH = Math.max(LIB_MIN_THUMB_H, Math.min(trackH - 12, rawThumbH));
+    const maxThumbTop = Math.max(1, trackH - thumbH);
+    const ratio = Math.max(0, Math.min(1, el.assetGrid.scrollTop / maxScroll));
+    const thumbTop = Math.round(ratio * maxThumbTop);
+    thumb.style.height = `${thumbH}px`;
+    thumb.style.transform = `translateY(${thumbTop}px)`;
+    if (libThumbDrag && el.assetScrollTip) {
+      const topIdx = Math.min(state.assetsMatched, getTopVisibleAssetIndex() + 1);
+      el.assetScrollTip.textContent = `${topIdx} / ${state.assetsMatched}`;
+      const tipY = Math.max(0, Math.min(trackH - 24, thumbTop + Math.round(thumbH / 2) - 11));
+      el.assetScrollTip.style.transform = `translateY(${tipY}px)`;
+    }
+  }
+
+  function positionVirtualCard(card, idx, cols, cardW) {
+    const row = Math.floor(idx / cols);
+    const col = idx - row * cols;
+    const left = `${(LIB_PAD_LEFT + col * (cardW + LIB_GAP)).toFixed(1)}px`;
+    const top = `${LIB_PAD_TOP + row * LIB_STRIDE}px`;
+    const width = `${cardW.toFixed(1)}px`;
+    if (card.style.left !== left) card.style.left = left;
+    if (card.style.top !== top) card.style.top = top;
+    if (card.style.width !== width) card.style.width = width;
+  }
+
+  function createVirtualAssetCard(a, idx, usedIds) {
+    const card = document.createElement("div");
+    card.className = "asset-card";
+    const onBoard = usedIds.has(a.id);
+    if (state.selectedAssetIds.has(a.id)) card.classList.add("selected");
+    card.draggable = true;
+    card.dataset.assetId = a.id;
+    card.dataset.slotIdx = String(idx);
+    const mediaTag = a.kind === "video"
+      ? `<div class="asset-media-tag" title="Video">▶${a.duration ? ` ${Math.floor(a.duration / 60)}:${String(Math.round(a.duration % 60)).padStart(2, "0")}` : ""}</div>`
+      : a.animated ? `<div class="asset-media-tag" title="Hareketli görsel">GIF</div>` : "";
+    card.innerHTML = `
+      <img src="${a.thumb_url || a.url}" decoding="async" alt="${escapeHtml(a.title)}" />
+      ${mediaTag}
+      ${onBoard ? `<div class="asset-onboard-badge" title="Panoda mevcut">${ICO.check}</div>` : ""}
+      <div class="asset-card-overlay">
+        <div class="asset-card-btns">
+          <button data-act="add" type="button" title="Panoya Ekle">${ICO.plus}</button>
+          <button data-act="view" type="button" title="İncele">${ICO.zoom}</button>
+          <button data-act="del" class="del-btn" type="button" title="Sil">${ICO.trash}</button>
+        </div>
+        <div class="asset-card-title">${escapeHtml(a.title)}</div>
+      </div>
+    `;
+    const cardImg = card.querySelector("img");
+    if (cardImg) {
+      cardImg.addEventListener("error", () => {
+        if (a.kind !== "video" && a.url && cardImg.getAttribute("src") !== a.url) {
+          cardImg.src = a.url;
+        } else {
+          cardImg.classList.add("img-broken");
+        }
+      });
+    }
+    // Hover is a class, not CSS :hover: after a native drag WebView2 never sends mouse-leave.
+    card.addEventListener("pointerenter", () => {
+      if (drawerResizeOp || libThumbDrag) return;
+      card.classList.add("hov");
+      if (!(a.animated || a.kind === "video")) return;
+      const thumbImg = card.querySelector("img");
+      clearTimeout(card._hoverTimer);
+      // 85ms hover intent avoids spawning video/GIF decoders when quickly sweeping across the library.
+      card._hoverTimer = setTimeout(() => {
+        card._hoverTimer = null;
+        if (!card.isConnected || !card.classList.contains("hov") || drawerResizeOp || libThumbDrag) return;
+        if (a.kind === "video") {
+          if (card.querySelector("video")) return;
+          const v = document.createElement("video");
+          v.className = "asset-hover-video";
+          v.style.opacity = "0";
+          v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true;
+          if (a.thumb_url) v.poster = a.thumb_url;
+          const reveal = () => { v.style.opacity = "1"; };
+          v.addEventListener("loadeddata", reveal, { once: true });
+          v.addEventListener("playing", reveal, { once: true });
+          v.src = a.url;
+          card.insertBefore(v, thumbImg.nextSibling);
+          v.play().catch(() => {});
+        } else {
+          const sep = a.url.includes("?") ? "&" : "?";
+          const hoverUrl = `${a.url}${sep}h=${Date.now()}`;
+          thumbImg.dataset.hoverUrl = hoverUrl;
+          const pre = new Image();
+          pre.src = hoverUrl;
+          pre.decode().then(() => {
+            if (thumbImg.dataset.hoverUrl === hoverUrl) thumbImg.src = hoverUrl;
+          }, () => {
+            if (thumbImg.dataset.hoverUrl === hoverUrl) thumbImg.src = a.url;
+          });
+        }
+      }, 85);
+    });
+    card.addEventListener("pointerleave", () => {
+      card.classList.remove("hov");
+      if (card._hoverTimer) { clearTimeout(card._hoverTimer); card._hoverTimer = null; }
+      const thumbImg = card.querySelector("img");
+      if (thumbImg) delete thumbImg.dataset.hoverUrl;
+      const v = card.querySelector("video");
+      if (v) { v.pause(); v.removeAttribute("src"); v.load(); v.remove(); }
+      if (a.animated && a.kind !== "video" && a.thumb_url && thumbImg) thumbImg.src = a.thumb_url;
+    });
+    card.addEventListener("dragstart", (ev) => {
+      card.classList.remove("hov");
+      if (card._hoverTimer) { clearTimeout(card._hoverTimer); card._hoverTimer = null; }
+      requestAnimationFrame(() => { if (state.draggingAssetPreview) document.body.classList.add("asset-dragging"); });
+      const ids = state.selectedAssetIds.has(a.id) ? Array.from(state.selectedAssetIds) : [a.id];
+      ev.dataTransfer.setData("application/x-refboard-assets", JSON.stringify(ids));
+      ev.dataTransfer.effectAllowed = "copy";
+      const draggedAssets = ids.map((id) => state.assetsById[id]).filter(Boolean);
+      const ratio = a.width && a.height ? a.height / a.width : 1;
+      const placeW = 280;
+      const placeH = Math.max(80, Math.min(520, Math.round(placeW * ratio)));
+      state.draggingAssetPreview = {
+        src: a.thumb_url || a.url,
+        thumbs: draggedAssets.slice(0, 4).map((x) => x.thumb_url || x.url),
+        w: placeW,
+        h: placeH,
+        count: draggedAssets.length,
+      };
+      if (ev.dataTransfer.setDragImage) {
+        ev.dataTransfer.setDragImage(TRANSPARENT_DRAG_IMG, 0, 0);
+      }
+    });
+    card.addEventListener("dragend", () => {
+      card.classList.remove("hov");
+      document.body.classList.remove("asset-dragging");
+      state.draggingAssetPreview = null;
+      el.dropGhost.classList.add("hidden");
+      el.dropGhost.innerHTML = "";
+      delete el.dropGhost.dataset.key;
+    });
+    card.addEventListener("click", async (ev) => {
+      const btn = ev.target.closest("button[data-act]");
+      if (btn) {
+        ev.stopPropagation();
+        const act = btn.dataset.act;
+        if (act === "add") { const c = viewportCenterWorld(); placeAssetOnBoard(a, c.x, c.y); }
+        else if (act === "view") {
+          const ordered = getLoadedAssetsOrdered();
+          openLightboxForAssets(ordered, Math.max(0, ordered.findIndex((x) => x.id === a.id)));
+        }
+        else if (act === "del") deleteAssetFromLibrary(a.id);
+        return;
+      }
+      if (ev.shiftKey && state.lastSelectedAssetIdx != null) {
+        const lo = Math.min(state.lastSelectedAssetIdx, idx);
+        const hi = Math.max(state.lastSelectedAssetIdx, idx);
+        let missing = false;
+        for (let k = lo; k <= hi; k++) {
+          const slot = assetSlots.get(k);
+          if (slot) state.selectedAssetIds.add(slot.id);
+          else missing = true;
+        }
+        state.lastSelectedAssetId = a.id;
+        state.lastSelectedAssetIdx = idx;
+        refreshAssetGridState();
+        if (missing && (hi - lo + 1) <= 2000) {
+          const seq = assetLoadSeq;
+          try {
+            const res = await api(`/api/assets?${assetQuery(lo, hi - lo + 1)}`);
+            if (seq === assetLoadSeq) {
+              const list = res.assets || [];
+              takeAssets(list);
+              for (let k = 0; k < list.length; k++) {
+                assetSlots.set(lo + k, list[k]);
+                state.selectedAssetIds.add(list[k].id);
+              }
+              refreshAssetGridState();
+            }
+          } catch (_) {}
+        }
+        return;
+      } else if (ev.ctrlKey || ev.metaKey) {
+        if (state.selectedAssetIds.has(a.id)) state.selectedAssetIds.delete(a.id);
+        else state.selectedAssetIds.add(a.id);
+        state.lastSelectedAssetId = a.id;
+        state.lastSelectedAssetIdx = idx;
+      } else {
+        if (state.selectedAssetIds.has(a.id) && state.selectedAssetIds.size === 1) {
+          state.selectedAssetIds.clear();
+          state.lastSelectedAssetId = null;
+          state.lastSelectedAssetIdx = null;
+        } else {
+          state.selectedAssetIds.clear();
+          state.selectedAssetIds.add(a.id);
+          state.lastSelectedAssetId = a.id;
+          state.lastSelectedAssetIdx = idx;
+        }
+      }
+      refreshAssetGridState();
+    });
+    card.addEventListener("dblclick", () => {
+      const c = viewportCenterWorld();
+      placeAssetOnBoard(a, c.x, c.y);
+    });
+    return card;
+  }
+
+  function resetVirtualAssetGrid(restoreScrollTop = 0) {
+    const usedIds = new Set(state.board.items.map((it) => it.asset_id));
+    if (state.assetFilterMode === "unused") state.unusedSig = [...usedIds].sort().join(",");
+    updateAssetBulkBar();
+    for (const card of renderedAssetCards.values()) cleanupAssetCard(card);
+    renderedAssetCards.clear();
+    el.assetGrid.innerHTML = "";
+    assetSpacerEl = null;
+
+    if (!state.assetsMatched) {
+      el.assetGrid.innerHTML = `<div class="asset-empty">${
+        state.assetsTotal === 0 ? "Henüz görsel yok." :
+        state.assetFilterMode === "unused" ? "Tüm görseller panoya eklenmiş." : "Sonuç bulunamadı."
+      }</div>`;
+      if (el.assetScrollbar) el.assetScrollbar.classList.add("hidden");
+      return;
+    }
+
+    assetSpacerEl = document.createElement("div");
+    assetSpacerEl.className = "asset-virtual-spacer";
+    el.assetGrid.appendChild(assetSpacerEl);
+    libLayoutDirty = true;
+    const m = computeVirtualAssetMetrics();
+    libCols = m.cols; libCardW = m.cardW; libTotalRows = m.totalRows;
+    assetSpacerEl.style.height = `${m.totalH}px`;
+    if (restoreScrollTop > 0) {
+      el.assetGrid.scrollTop = Math.min(restoreScrollTop, Math.max(0, m.totalH - el.assetGrid.clientHeight));
+    }
+    renderVirtualAssets(true);
+  }
+
+  function syncVirtualAssetLayout(fromDrawerResize = false) {
+    if (!assetSpacerEl || !state.assetsMatched) return;
+    const oldCols = libCols;
+    const m = computeVirtualAssetMetrics();
+    const colsChanged = m.cols !== oldCols;
+    const widthChanged = Math.abs(m.cardW - libCardW) > 0.25;
+    if (!colsChanged && !widthChanged && !libLayoutDirty) {
+      updateAssetScrollbar();
+      return;
+    }
+    const anchor = fromDrawerResize && drawerResizeOp ? drawerResizeOp.anchorIdx : getTopVisibleAssetIndex();
+    libCols = m.cols;
+    libCardW = m.cardW;
+    libTotalRows = m.totalRows;
+    libLayoutDirty = false;
+    assetSpacerEl.style.height = `${m.totalH}px`;
+    if (colsChanged) {
+      const targetRow = Math.floor(anchor / libCols);
+      const maxSt = Math.max(0, m.totalH - el.assetGrid.clientHeight);
+      el.assetGrid.scrollTop = Math.max(0, Math.min(maxSt, targetRow * LIB_STRIDE));
+    }
+    renderVirtualAssets(true);
+  }
+
+  function renderVirtualAssets(forceUpdate = false) {
+    if (!assetSpacerEl || !state.assetsMatched) {
+      updateAssetScrollbar();
+      return;
+    }
+    const m = computeVirtualAssetMetrics();
+    if (m.cols !== libCols || Math.abs(m.cardW - libCardW) > 0.25 || m.totalRows !== libTotalRows) {
+      libCols = m.cols;
+      libCardW = m.cardW;
+      libTotalRows = m.totalRows;
+      assetSpacerEl.style.height = `${m.totalH}px`;
+      forceUpdate = true;
+    }
+    const { startIdx, endIdx } = getVisibleAssetRange();
+    const usedIds = new Set(state.board.items.map((it) => it.asset_id));
+
+    for (const [slotIdx, card] of renderedAssetCards) {
+      if (slotIdx < startIdx || slotIdx > endIdx) {
+        cleanupAssetCard(card);
+        renderedAssetCards.delete(slotIdx);
+      }
+    }
+
+    const frag = document.createDocumentFragment();
+    let needsFetch = false;
+    for (let idx = startIdx; idx <= endIdx; idx++) {
+      const a = assetSlots.get(idx);
+      let card = renderedAssetCards.get(idx);
+      if (a) {
+        if (!card || card.dataset.assetId !== a.id) {
+          if (card) cleanupAssetCard(card);
+          card = createVirtualAssetCard(a, idx, usedIds);
+          positionVirtualCard(card, idx, libCols, libCardW);
+          renderedAssetCards.set(idx, card);
+          frag.appendChild(card);
+        } else if (forceUpdate) {
+          positionVirtualCard(card, idx, libCols, libCardW);
+        }
+      } else {
+        needsFetch = true;
+        if (!card || card.dataset.assetId !== "") {
+          if (card) cleanupAssetCard(card);
+          card = document.createElement("div");
+          card.className = "asset-card asset-skeleton";
+          card.dataset.assetId = "";
+          card.dataset.slotIdx = String(idx);
+          positionVirtualCard(card, idx, libCols, libCardW);
+          renderedAssetCards.set(idx, card);
+          frag.appendChild(card);
+        } else if (forceUpdate) {
+          positionVirtualCard(card, idx, libCols, libCardW);
+        }
+      }
+    }
+    if (frag.childNodes.length) assetSpacerEl.appendChild(frag);
+    updateAssetScrollbar();
+    if (needsFetch) {
+      scheduleVisibleAssetPages(libThumbDrag || drawerResizeOp ? 45 : 0);
+    }
+  }
+
+  // Cards in the virtual viewport only reflect state that can change without a reload: selection & "on board".
   function refreshAssetGridState() {
     const used = new Set(state.board.items.map((it) => it.asset_id));
-    for (const card of el.assetGrid.querySelectorAll(".asset-card")) {
+    for (const card of renderedAssetCards.values()) {
       const id = card.dataset.assetId;
+      if (!id) continue;
       card.classList.toggle("selected", state.selectedAssetIds.has(id));
       const badge = card.querySelector(".asset-onboard-badge");
       if (used.has(id) && !badge) {
@@ -1818,7 +2292,6 @@
       } else if (!used.has(id) && badge) badge.remove();
     }
     updateAssetBulkBar();
-    // "Boşta" depends on the board: when the set of used images changes, the server list is stale.
     if (state.assetFilterMode === "unused") {
       const sig = [...used].sort().join(",");
       if (state.unusedSig !== undefined && state.unusedSig !== sig) restartAssetList(400);
@@ -1836,171 +2309,47 @@
     }
   }
 
-  // opts.append = the newly loaded assets: add their cards only (no rebuild of what is already shown).
-  function renderAssetGrid(opts = {}) {
-    const usedIds = new Set(state.board.items.map((it) => it.asset_id));
-    if (state.assetFilterMode === "unused") state.unusedSig = [...usedIds].sort().join(",");
-    const filtered = state.assets;
-    updateAssetBulkBar();
-
-    let list = filtered;
-    if (opts.append) {
-      list = opts.append;
-    } else {
-      el.assetGrid.innerHTML = "";
-      if (!filtered.length) {
-        el.assetGrid.innerHTML = `<div class="asset-empty">${
-          state.assetsTotal === 0 ? "Henüz görsel yok." :
-          state.assetFilterMode === "unused" ? "Tüm görseller panoya eklenmiş." : "Sonuç bulunamadı."
-        }</div>`;
-        return;
-      }
-    }
-
-    const frag = document.createDocumentFragment();
-    for (const a of list) {
-      const card = document.createElement("div");
-      card.className = "asset-card";
-      const onBoard = usedIds.has(a.id);
-      if (state.selectedAssetIds.has(a.id)) card.classList.add("selected");
-      card.draggable = true;
-      card.dataset.assetId = a.id;
-      // Minimal borderless hairline checkmark when already on board (#6)
-      const mediaTag = a.kind === "video"
-        ? `<div class="asset-media-tag" title="Video">▶${a.duration ? ` ${Math.floor(a.duration / 60)}:${String(Math.round(a.duration % 60)).padStart(2, "0")}` : ""}</div>`
-        : a.animated ? `<div class="asset-media-tag" title="Hareketli görsel">GIF</div>` : "";
-      card.innerHTML = `
-        <img src="${a.thumb_url || a.url}" loading="lazy" decoding="async" alt="${escapeHtml(a.title)}" />
-        ${mediaTag}
-        ${onBoard ? `<div class="asset-onboard-badge" title="Panoda mevcut">${ICO.check}</div>` : ""}
-        <div class="asset-card-overlay">
-          <div class="asset-card-btns">
-            <button data-act="add" type="button" title="Panoya Ekle">${ICO.plus}</button>
-            <button data-act="view" type="button" title="İncele">${ICO.zoom}</button>
-            <button data-act="del" class="del-btn" type="button" title="Sil">${ICO.trash}</button>
-          </div>
-          <div class="asset-card-title">${escapeHtml(a.title)}</div>
-        </div>
-      `;
-      // Hover is a class, not CSS :hover: after a native drag WebView2 never sends the "mouse left"
-      // event, so :hover stayed stuck on the dragged card (buttons/title visible) until hovered again.
-      card.addEventListener("pointermove", () => card.classList.add("hov"));
-      card.addEventListener("pointerleave", () => card.classList.remove("hov"));
-      // Moving pictures start cleanly from frame 0 (matching their first-frame thumbnail) on hover.
-      if (a.animated || a.kind === "video") {
-        const thumbImg = card.querySelector("img");
-        card.addEventListener("pointerenter", () => {
-          if (a.kind === "video") {
-            if (card.querySelector("video")) return;
-            const v = document.createElement("video");
-            v.className = "asset-hover-video";
-            v.style.opacity = "0";
-            v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true;
-            if (a.thumb_url) v.poster = a.thumb_url;
-            const reveal = () => { v.style.opacity = "1"; };
-            v.addEventListener("loadeddata", reveal, { once: true });
-            v.addEventListener("playing", reveal, { once: true });
-            v.src = a.url;
-            card.insertBefore(v, thumbImg.nextSibling);
-            v.play().catch(() => {});
-          } else {
-            // Fresh query param starts GIF from frame 0 instead of jumping to a board copy's mid-loop clock
-            const sep = a.url.includes("?") ? "&" : "?";
-            const hoverUrl = `${a.url}${sep}h=${Date.now()}`;
-            thumbImg.dataset.hoverUrl = hoverUrl;
-            const pre = new Image();
-            pre.src = hoverUrl;
-            pre.decode().then(() => {
-              if (thumbImg.dataset.hoverUrl === hoverUrl) thumbImg.src = hoverUrl;
-            }, () => {
-              if (thumbImg.dataset.hoverUrl === hoverUrl) thumbImg.src = a.url;
-            });
-          }
-        });
-        card.addEventListener("pointerleave", () => {
-          delete thumbImg.dataset.hoverUrl;
-          const v = card.querySelector("video");
-          if (v) { v.pause(); v.removeAttribute("src"); v.load(); v.remove(); }
-          if (a.kind !== "video" && a.thumb_url) thumbImg.src = a.thumb_url;
-        });
-      }
-      card.addEventListener("dragstart", (ev) => {
-        card.classList.remove("hov");
-        requestAnimationFrame(() => { if (state.draggingAssetPreview) document.body.classList.add("asset-dragging"); });
-        const ids =state.selectedAssetIds.has(a.id) ? Array.from(state.selectedAssetIds) : [a.id];
-        ev.dataTransfer.setData("application/x-refboard-assets", JSON.stringify(ids));
-        ev.dataTransfer.effectAllowed = "copy";
-        const draggedAssets = ids.map((id) => state.assetsById[id]).filter(Boolean);
-        // Store real aspect-ratio placement dimensions + multi-selection stack thumbs (#8)
-        const ratio = a.width && a.height ? a.height / a.width : 1;
-        const placeW = 280;
-        const placeH = Math.max(80, Math.min(520, Math.round(placeW * ratio)));
-        state.draggingAssetPreview = {
-          src: a.thumb_url || a.url,
-          thumbs: draggedAssets.slice(0, 4).map((x) => x.thumb_url || x.url),
-          w: placeW,
-          h: placeH,
-          count: draggedAssets.length,
-        };
-        // Preloaded 1x1 transparent Image forces Chromium to hide card badges/icons/text completely (#4)
-        if (ev.dataTransfer.setDragImage) {
-          ev.dataTransfer.setDragImage(TRANSPARENT_DRAG_IMG, 0, 0);
-        }
-      });
-      card.addEventListener("dragend", () => {
-        card.classList.remove("hov");
-        document.body.classList.remove("asset-dragging");
-        state.draggingAssetPreview = null;
-        el.dropGhost.classList.add("hidden");
-        el.dropGhost.innerHTML = "";
-        delete el.dropGhost.dataset.key;
-      });
-      card.addEventListener("click", (ev) => {
-        const btn = ev.target.closest("button[data-act]");
-        if (btn) {
-          ev.stopPropagation();
-          const act = btn.dataset.act;
-          if (act === "add") { const c = viewportCenterWorld(); placeAssetOnBoard(a, c.x, c.y); }
-          else if (act === "view") openLightboxForAssets(filtered, filtered.indexOf(a));
-          else if (act === "del") deleteAssetFromLibrary(a.id);
-          return;
-        }
-        if (ev.shiftKey && state.lastSelectedAssetId) {
-          // Shift+Click range selection preserves existing Ctrl-selected cards
-          const i1 = filtered.findIndex((x) => x.id === state.lastSelectedAssetId);
-          const i2 = filtered.findIndex((x) => x.id === a.id);
-          if (i1 !== -1 && i2 !== -1) {
-            const lo = Math.min(i1, i2), hi = Math.max(i1, i2);
-            for (let k = lo; k <= hi; k++) state.selectedAssetIds.add(filtered[k].id);
-          } else {
-            state.selectedAssetIds.add(a.id);
-          }
-          state.lastSelectedAssetId = a.id;
-        } else if (ev.ctrlKey || ev.metaKey) {
-          if (state.selectedAssetIds.has(a.id)) state.selectedAssetIds.delete(a.id);
-          else state.selectedAssetIds.add(a.id);
-          state.lastSelectedAssetId = a.id;
-        } else {
-          if (state.selectedAssetIds.has(a.id) && state.selectedAssetIds.size === 1) {
-            state.selectedAssetIds.clear();
-            state.lastSelectedAssetId = null;
-          } else {
-            state.selectedAssetIds.clear();
-            state.selectedAssetIds.add(a.id);
-            state.lastSelectedAssetId = a.id;
-          }
-        }
-        refreshAssetGridState();
-      });
-      card.addEventListener("dblclick", () => {
-        const c = viewportCenterWorld();
-        placeAssetOnBoard(a, c.x, c.y);
-      });
-      frag.appendChild(card);
-    }
-    el.assetGrid.appendChild(frag);
-    // A short list (or a tall window) may not scroll yet: keep filling until it does or the library ends.
-    if (el.assetGrid.clientHeight > 0 && el.assetGrid.scrollHeight <= el.assetGrid.clientHeight + 700 && state.assets.length < state.assetsMatched) loadMoreAssets();
+  // Custom Virtual Scrollbar pointer drag + click-to-jump (guaranteed >= 60px thumb, zero jump!)
+  if (el.assetScrollbar && el.assetScrollThumb) {
+    const applyThumbDrag = (clientY) => {
+      if (!libThumbDrag) return;
+      const trackRect = el.assetScrollbar.getBoundingClientRect();
+      const thumbH = el.assetScrollThumb.offsetHeight || LIB_MIN_THUMB_H;
+      const maxThumbTop = Math.max(1, trackRect.height - thumbH);
+      const maxScroll = Math.max(0, el.assetGrid.scrollHeight - el.assetGrid.clientHeight);
+      const thumbTop = Math.max(0, Math.min(maxThumbTop, clientY - trackRect.top - libThumbDrag.grabOffsetY));
+      el.assetGrid.scrollTop = Math.round((thumbTop / maxThumbTop) * maxScroll);
+      updateAssetScrollbar();
+    };
+    el.assetScrollbar.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const thumbRect = el.assetScrollThumb.getBoundingClientRect();
+      const onThumb = e.clientY >= thumbRect.top && e.clientY <= thumbRect.bottom;
+      const grabOffsetY = onThumb ? (e.clientY - thumbRect.top) : (thumbRect.height / 2);
+      libThumbDrag = { pointerId: e.pointerId, grabOffsetY };
+      el.assetScrollbar.classList.add("dragging", "sb-active");
+      if (el.assetScrollTip) el.assetScrollTip.classList.remove("hidden");
+      try { el.assetScrollbar.setPointerCapture(e.pointerId); } catch (_) {}
+      applyThumbDrag(e.clientY);
+    });
+    el.assetScrollbar.addEventListener("pointermove", (e) => {
+      if (!libThumbDrag) return;
+      e.preventDefault();
+      applyThumbDrag(e.clientY);
+    });
+    const finishThumbDrag = (e) => {
+      if (!libThumbDrag) return;
+      const pid = libThumbDrag.pointerId;
+      libThumbDrag = null;
+      el.assetScrollbar.classList.remove("dragging");
+      if (el.assetScrollTip) el.assetScrollTip.classList.add("hidden");
+      try { el.assetScrollbar.releasePointerCapture(pid); } catch (_) {}
+      scheduleVisibleAssetPages(0);
+    };
+    el.assetScrollbar.addEventListener("pointerup", finishThumbDrag);
+    el.assetScrollbar.addEventListener("pointercancel", finishThumbDrag);
   }
 
   // =========================================================================
@@ -2135,7 +2484,7 @@
       if (!state.selectedItemIds.has(id)) {
         clearSelection();
         state.selectedItemIds.add(id);
-        renderItems(); renderFrames(); renderNotes();
+        updateSelectionDomClasses();
       }
 
       // A1) Multi-select Images
@@ -2845,6 +3194,7 @@
     state.board.viewport.x = Math.round(leftSafe + availW / 2 - (minX + w / 2) * zoom);
     state.board.viewport.y = Math.round(78 + availH / 2 - (minY + h / 2) * zoom);
     applyViewportTransform();
+    syncBoardMedia();
   }
 
   function fitAll() {
@@ -3222,7 +3572,7 @@
 
     // Empty canvas -> Marquee
     if (!e.shiftKey) clearSelection();
-    renderFrames(); renderItems(); renderNotes();
+    updateSelectionDomClasses();
     dragOp = { type: "marquee", startX: e.clientX, startY: e.clientY, startW: screenToWorld(e.clientX, e.clientY) };
   });
 
@@ -3328,7 +3678,7 @@
       for (const node of dragOp.nodes) {
         node.box.x = Math.round(node.x + dx);
         node.box.y = Math.round(node.y + dy);
-        if (node.dom) node.dom.style.transform = `translate3d(${node.box.x - node.x}px, ${node.box.y - node.y}px, 0)`;
+        if (node.dom) node.dom.style.transform = `translate(${node.box.x - node.x}px, ${node.box.y - node.y}px)`;
       }
       if (dragOp.hasFrames) renderArrows();
       return;
@@ -3435,8 +3785,7 @@
   window.addEventListener("mouseup", (e) => {
     flushDragMove();
     if (drawerResizeOp) {
-      drawerResizeOp = null;
-      el.drawerResizer.classList.remove("resizing");
+      endDrawerResize();
       return;
     }
     if (!dragOp) return;
@@ -3507,10 +3856,14 @@
     el.viewport.classList.remove("panning");
     scheduleCanvasIdle();
   }
-  window.addEventListener("blur", cancelPan);
+  window.addEventListener("blur", () => {
+    cancelPan();
+    endDrawerResize();
+  });
 
   let resizeSettleTimer = null;
   window.addEventListener("resize", () => {
+    syncVirtualAssetLayout(false);
     clearTimeout(resizeSettleTimer);
     resizeSettleTimer = setTimeout(() => {
       if (canvasMoving) return;
@@ -3555,13 +3908,13 @@
     let libSbTimer = null;
     const showLibSb = () => {
       clearTimeout(libSbTimer);
-      el.assetGrid.classList.add("sb-active");
+      if (el.assetScrollbar) el.assetScrollbar.classList.add("sb-active");
       if (el.assetFilterRow) el.assetFilterRow.classList.add("sb-active");
     };
     const hideLibSb = () => {
       clearTimeout(libSbTimer);
       libSbTimer = setTimeout(() => {
-        el.assetGrid.classList.remove("sb-active");
+        if (!libThumbDrag && el.assetScrollbar) el.assetScrollbar.classList.remove("sb-active");
         if (el.assetFilterRow) el.assetFilterRow.classList.remove("sb-active");
       }, 650);
     };
@@ -3684,6 +4037,7 @@
         if (state.selectedAssetIds.size > 0) {
           state.selectedAssetIds.clear();
           state.lastSelectedAssetId = null;
+          state.lastSelectedAssetIdx = null;
           refreshAssetGridState();
         }
       } catch (_) {}
@@ -4952,6 +5306,7 @@
     vp.y = cy - ((cy - vp.y) / vp.zoom) * clamped;
     vp.zoom = clamped;
     applyViewportTransform();
+    syncBoardMedia();
   }
 
   el.btnZoomIn.onclick = () => setZoomCentered(state.board.viewport.zoom * 1.25);
@@ -5044,7 +5399,12 @@
       }
     };
   }
-  el.btnClearAssetSel.onclick = () => { state.selectedAssetIds.clear(); refreshAssetGridState(); };
+  el.btnClearAssetSel.onclick = () => {
+    state.selectedAssetIds.clear();
+    state.lastSelectedAssetId = null;
+    state.lastSelectedAssetIdx = null;
+    refreshAssetGridState();
+  };
 
   async function closeAndSaveProjectModalIfEdit() {
     if (el.projectModal.classList.contains("hidden")) return;
@@ -5170,8 +5530,7 @@
       e.preventDefault();
       toggleGrayscaleAll();
     } else if (e.key === "0") {
-      state.board.viewport.zoom = 1;
-      applyViewportTransform();
+      setZoomCentered(1);
     } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "j") {
       e.preventDefault();
       toggleFeedbackOnSelection("approve");

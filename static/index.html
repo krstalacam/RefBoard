@@ -60,7 +60,7 @@
     </button>
 
     <!-- TOP-LEFT FLOATING BAR (Status dot cleanly integrated on Brand Icon!) -->
-    <div class="float-bar float-top-left">
+    <div id="floatTopLeft" class="float-bar float-top-left">
       <div class="brand-mark">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
           <rect x="3" y="3" width="7" height="7" rx="1.5"/>
@@ -185,7 +185,13 @@
           </div>
         </div>
 
-        <div id="assetGrid" class="asset-grid"></div>
+        <div id="assetGridWrap" class="asset-grid-wrap">
+          <div id="assetGrid" class="asset-grid"></div>
+          <div id="assetScrollbar" class="v-scrollbar hidden" aria-hidden="true">
+            <div id="assetScrollThumb" class="v-scrollbar-thumb"></div>
+            <div id="assetScrollTip" class="v-scrollbar-tip hidden"></div>
+          </div>
+        </div>
       </aside>
       <!-- OUTER RESIZER: never overlaps the scrollbar inside asset-grid! (#1) -->
       <div id="drawerResizer" class="drawer-resizer"></div>

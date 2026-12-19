@@ -73,9 +73,9 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar { width: 6px; height: 6px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
+::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; min-height: 44px; }
 .sb-active::-webkit-scrollbar-thumb { background: var(--border-strong); }
 
 .hidden { display: none !important; }
@@ -178,7 +178,7 @@ html, body {
   box-shadow: var(--shadow-float);
   overflow: visible;
 }
-.float-top-left { top: 12px; left: 12px; gap: 6px; width: var(--drawer-w); }
+.float-top-left { top: 12px; left: 12px; gap: 6px; width: min(var(--drawer-w), 360px); }
 .float-top-right { top: 12px; right: 12px; }
 .float-bottom-center {
   bottom: 14px;
@@ -422,6 +422,11 @@ kbd {
 }
 .drawer-reopen-btn:hover { background: var(--surface-hover); color: var(--text); }
 
+body.drawer-resizing { cursor: ew-resize !important; user-select: none !important; }
+body.drawer-resizing .canvas-viewport,
+body.drawer-resizing .asset-grid { pointer-events: none; }
+body.drawer-resizing .left-drawer-wrap { transition: none; }
+
 .left-drawer-wrap {
   position: fixed;
   top: 66px;
@@ -430,6 +435,7 @@ kbd {
   z-index: 60;
   display: flex;
   align-items: stretch;
+  --drawer-w: 270px;
   transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s;
 }
 .left-drawer-wrap.collapsed {
@@ -442,15 +448,17 @@ kbd {
   position: relative;
   width: var(--drawer-w);
   height: 100%;
-  background: var(--surface);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
+  background: rgba(20, 22, 29, 0.97);
   border: 1px solid var(--border);
   border-radius: 16px;
   box-shadow: var(--shadow-float);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  contain: layout style;
+}
+[data-theme="light"] .asset-drawer {
+  background: rgba(255, 255, 255, 0.97);
 }
 
 /* Sits OUTSIDE the drawer border so it NEVER blocks the scrollbar inside! (#1) */
@@ -499,8 +507,8 @@ kbd {
   display: flex; align-items: center; flex-wrap: nowrap; gap: 4px;
   overflow-x: auto; overflow-y: hidden; padding-bottom: 5px;
 }
-.filter-row::-webkit-scrollbar { height: 5px; }
-.filter-row::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
+.filter-row::-webkit-scrollbar { height: 6px; }
+.filter-row::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; min-width: 48px; }
 .filter-row.sb-active::-webkit-scrollbar-thumb { background: var(--border-strong); }
 .filter-row.sb-active::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
 .seg-chip {
@@ -548,29 +556,111 @@ kbd {
   border-radius: 10px;
 }
 
-/* Auto-fill grid with symmetrical left/right spacing (#4) + hover-only scrollbar (#3) */
+/* Virtualized library grid + dedicated wide-grab custom scrollbar (constant height, zero jump, generous min thumb) */
+.asset-grid-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  overflow: hidden;
+}
 .asset-grid {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 4px 10px 10px;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
-  grid-auto-rows: 112px;
-  gap: 8px;
-  align-content: start;
-  scrollbar-gutter: stable;  /* the scrollbar's lane is always reserved, so nothing moves when it comes or goes */
+  overflow-x: hidden;
+  position: relative;
+  scrollbar-width: none;
+  contain: strict;
 }
-.asset-grid::-webkit-scrollbar { width: 5px; }
-/* While a card is dragged the scrollbar is hidden (its lane stays reserved): a native scrollbar gets no
-   dragover events, so crossing it showed the "no drop" cursor between the library and the board. */
-body.asset-dragging .asset-grid { overflow-y: hidden; }
-.asset-grid::-webkit-scrollbar-thumb { background: transparent; border-radius: 99px; }
-.asset-grid.sb-active::-webkit-scrollbar-thumb { background: var(--border-strong); }
+.asset-grid::-webkit-scrollbar { display: none; }
+.asset-virtual-spacer {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+}
+
+.v-scrollbar {
+  position: absolute;
+  top: 4px;
+  right: 2px;
+  bottom: 4px;
+  width: 14px;
+  z-index: 12;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.18s ease;
+  touch-action: none;
+}
+.v-scrollbar.sb-active,
+.v-scrollbar:hover,
+.v-scrollbar.dragging {
+  opacity: 1;
+}
+body.asset-dragging .v-scrollbar {
+  opacity: 0;
+  pointer-events: none;
+}
+.v-scrollbar-thumb {
+  position: absolute;
+  top: 0;
+  right: 2px;
+  width: 6px;
+  min-height: 64px;
+  border-radius: 99px;
+  background: rgba(255, 255, 255, 0.25);
+  transition: width 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+  cursor: grab;
+  will-change: transform;
+}
+[data-theme="light"] .v-scrollbar-thumb {
+  background: rgba(30, 41, 59, 0.25);
+}
+.v-scrollbar:hover .v-scrollbar-thumb {
+  width: 8px;
+  background: rgba(255, 255, 255, 0.44);
+}
+[data-theme="light"] .v-scrollbar:hover .v-scrollbar-thumb {
+  background: rgba(30, 41, 59, 0.44);
+}
+.v-scrollbar.dragging .v-scrollbar-thumb {
+  width: 10px;
+  background: var(--blue);
+  box-shadow: 0 0 8px rgba(59, 130, 246, 0.45);
+  cursor: grabbing;
+}
+.v-scrollbar-tip {
+  position: absolute;
+  right: 18px;
+  top: 0;
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  box-shadow: var(--shadow-float);
+}
 
 .asset-card {
-  position: relative; border-radius: 10px; overflow: hidden; background: var(--surface-2);
-  border: 2px solid transparent; cursor: grab; width: 100%; height: 112px; transition: border-color 0.12s;
+  position: absolute; border-radius: 10px; overflow: hidden; background: var(--surface-2);
+  border: 2px solid transparent; cursor: grab; height: 112px; transition: border-color 0.12s;
+  contain: layout style paint;
+}
+.asset-card.asset-skeleton {
+  cursor: default;
+  pointer-events: none;
+  background: linear-gradient(110deg, var(--surface-2) 25%, var(--surface-hover) 50%, var(--surface-2) 75%);
+  background-size: 200% 100%;
+  animation: skelShimmer 1.2s linear infinite;
+}
+@keyframes skelShimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
 }
 .asset-card.hov { border-color: var(--border-strong); }
 .asset-card.selected { border-color: var(--blue); }
@@ -592,6 +682,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
   opacity: 0;
 }
 .asset-card img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
+.asset-card img.img-broken { opacity: 0; }
 .asset-card-overlay {
   position: absolute; inset: 0;
   background: linear-gradient(to top, rgba(10, 11, 15, 0.85) 0%, transparent 55%);
@@ -621,7 +712,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .canvas-grid {
   position: absolute; inset: -224px;
   pointer-events: none; will-change: transform;
-  background-image: radial-gradient(circle, var(--dot-color) 1.2px, transparent 1.2px);
+  background-image: radial-gradient(circle, var(--dot-color) 1px, transparent 1.6px);
   background-size: 28px 28px;
   background-position: 224px 224px;
 }
@@ -652,7 +743,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 }
 .canvas-frame.selected {
   border-color: var(--frame-color, #4ea8de);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--frame-color, #4ea8de) 34%, transparent), 0 14px 40px rgba(0, 0, 0, 0.42);
+  box-shadow: 0 0 0 var(--sel-ring, 3px) color-mix(in srgb, var(--frame-color, #4ea8de) 38%, transparent), 0 14px 40px rgba(0, 0, 0, 0.42);
 }
 .canvas-frame.connect-target {
   border-color: var(--select-ring);
@@ -702,11 +793,13 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
   position: absolute; width: 20px; height: 20px; border-radius: 99px;
   background: var(--select-ring); border: 3px solid var(--bg-canvas);
   box-shadow: 0 2px 10px rgba(96, 165, 250, 0.55);
-  cursor: crosshair; display: none; z-index: 12; transition: transform 0.12s, background 0.12s, box-shadow 0.12s;
+  cursor: crosshair; display: none; z-index: 12;
+  transform: scale(var(--handle-scale, 1));
+  transition: transform 0.12s, background 0.12s, box-shadow 0.12s;
 }
-.connect-port:hover { transform: scale(1.25); background: var(--accent); }
+.connect-port:hover { transform: scale(calc(var(--handle-scale, 1) * 1.25)); background: var(--accent); }
 .connect-port.snapped {
-  transform: scale(1.4);
+  transform: scale(calc(var(--handle-scale, 1) * 1.4));
   background: var(--accent);
   box-shadow: 0 0 0 6px rgba(240, 185, 58, 0.35);
 }
@@ -733,10 +826,10 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
   z-index: 2;
   box-shadow: inset 0 0 0 0 transparent;
 }
-.canvas-item:hover::after { box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.42); }
-.canvas-item.primary::after { box-shadow: inset 0 0 0 3px var(--accent); }
-.canvas-item.selected::after { box-shadow: inset 0 0 0 3px var(--select-ring); }
-.canvas-item.primary.selected::after { box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 6px rgba(96, 165, 250, 0.65); }
+.canvas-item:hover::after { box-shadow: inset 0 0 0 var(--hover-ring, 2px) rgba(255, 255, 255, 0.42); }
+.canvas-item.primary::after { box-shadow: inset 0 0 0 var(--sel-ring, 3px) var(--accent); }
+.canvas-item.selected::after { box-shadow: inset 0 0 0 var(--sel-ring, 3px) var(--select-ring); }
+.canvas-item.primary.selected::after { box-shadow: inset 0 0 0 var(--sel-ring, 3px) var(--accent), inset 0 0 0 calc(var(--sel-ring, 3px) * 2) rgba(96, 165, 250, 0.65); }
 .canvas-item img, .canvas-item video {
   width: 100%; height: 100%; display: block; object-fit: cover; border-radius: 5px;
   pointer-events: none; background: #0a0b0e;
@@ -767,6 +860,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
   position: absolute; width: 14px; height: 14px; background: #ffffff;
   border: 2.5px solid var(--select-ring); border-radius: 50%; display: none; z-index: 10;
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+  transform: scale(var(--handle-scale, 1));
 }
 .canvas-item.selected > .resize-handle,
 .canvas-frame.selected > .resize-handle,
@@ -783,7 +877,7 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.3); cursor: move;
   display: flex; flex-direction: column; border: 2px solid rgba(0, 0, 0, 0.08);
 }
-.canvas-note.selected { border-color: var(--select-ring); box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.28), 0 12px 30px rgba(0, 0, 0, 0.38); }
+.canvas-note.selected { border-color: var(--select-ring); box-shadow: 0 0 0 var(--sel-ring, 3px) rgba(96, 165, 250, 0.34), 0 12px 30px rgba(0, 0, 0, 0.38); }
 .note-content {
   flex: 1; font-size: 15px; line-height: 1.5; white-space: pre-wrap; word-break: break-word;
   overflow-y: auto; font-weight: 500; outline: none;

@@ -344,7 +344,8 @@ def cmd_assets(args):
     if args.limit:
         assets = assets[: args.limit]
     for a in assets:
-        a["thumb_path"] = str(ASSETS_DIR / "thumbs" / a["thumb_filename"]) if a.get("thumb_filename") else str(ASSETS_DIR / a["filename"])
+        a["file_path"] = str(ASSETS_DIR / a["filename"]) if a.get("filename") else ""
+        a["thumb_path"] = str(ASSETS_DIR / "thumbs" / a["thumb_filename"]) if a.get("thumb_filename") else a["file_path"]
     if args.json:
         return _emit({"count": len(assets), "assets": assets})
     paginated = bool(args.all or args.used or args.sheet_size or args.page)
@@ -372,7 +373,10 @@ def cmd_assets(args):
         return
     if paginated:
         cell = args.cell or 300
-        _sheets_paginated([a["id"] for a in assets], page_size=page_sz, cell=cell, meta=True)
+        max_p = max(1, int(getattr(args, "max_pages", 5) or 5))
+        _sheets_paginated([a["id"] for a in assets], page_size=page_sz, cell=cell, meta=True, max_pages=max_p)
+        if total_pages > max_p:
+            print(f"Not: {total_pages - max_p} sayfa daha var; devamı için --page N (veya --max-pages {total_pages}) ile iste.")
     else:
         _sheet([a["id"] for a in assets[:60]], cell=args.cell or 200, meta=args.meta)
 
@@ -565,10 +569,15 @@ def cmd_items(args):
             continue
         if args.feedback and (it.get("feedback") or "").strip().lower() != ("" if args.feedback == "none" else args.feedback.lower()):
             continue
+        asset_rec = assets.get(it.get("asset_id")) or {}
+        fpath = str(ASSETS_DIR / asset_rec["filename"]) if asset_rec.get("filename") else ""
+        tpath = str(ASSETS_DIR / "thumbs" / asset_rec["thumb_filename"]) if asset_rec.get("thumb_filename") else fpath
         out.append({
             **it,
             "frame_id": fid,
-            "title": (assets.get(it.get("asset_id")) or {}).get("title", ""),
+            "title": asset_rec.get("title", ""),
+            "file_path": fpath,
+            "thumb_path": tpath,
         })
     if args.json:
         return _emit({"count": len(out), "items": out})
@@ -828,14 +837,18 @@ def _sheet(ids: list[str], out: str | None = None, cell: int = 200, meta: bool =
 
 
 def _sheets_paginated(ids: list[str], page_size: int = 25, cell: int = 300, meta: bool = True,
-                      out_dir: str | None = None, only_page: int | None = None) -> None:
+                      out_dir: str | None = None, only_page: int | None = None, max_pages: int | None = None) -> None:
     """Writes paginated contact sheets (sheet_1.png .. sheet_N.png) for large libraries."""
     if not ids:
         return
     base_dir = Path(out_dir) if out_dir else (Path(tempfile.gettempdir()) / "refboard" / f"sheets_{hashlib.sha1(','.join(ids).encode()).hexdigest()[:8]}")
     base_dir.mkdir(parents=True, exist_ok=True)
     total_pages = -(-len(ids) // page_size)
-    indices = [only_page - 1] if only_page else list(range(total_pages))
+    if only_page:
+        indices = [only_page - 1]
+    else:
+        limit = min(total_pages, max_pages) if max_pages else total_pages
+        indices = list(range(limit))
     for page_idx in indices:
         chunk = ids[page_idx * page_size:(page_idx + 1) * page_size]
         params = {"ids": ",".join(chunk), "cell": cell, "meta": str(meta).lower(), "cols": 5}
@@ -1270,6 +1283,7 @@ def main():
     s.add_argument("--board", "-b")
     s.add_argument("--limit", type=int)
     s.add_argument("--page", type=int, help="Yalnız bu sayfayı listele ve PNG üret")
+    s.add_argument("--max-pages", type=int, default=5, help="Tek seferde en çok kaç sayfa PNG üretilsin (varsayılan 5)")
     s.add_argument("--verbose", action="store_true", help="Büyük kütüphanede tüm satırları yazdır")
     s = add("board", cmd_board, "Pano içeriği (id, rect, başlık)")
     s.add_argument("--frame", help="Yalnızca bu çerçeve")
