@@ -13,6 +13,7 @@ import sys
 from pathlib import Path as _P
 sys.path.insert(0, str(_P(__file__).resolve().parent))  # embedded Python doesn't add the script dir
 
+import asyncio
 import copy
 import io
 import json
@@ -26,13 +27,14 @@ import time
 import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict
 
@@ -87,6 +89,54 @@ MAX_AGENT_BACKUPS = 10  # per project; user-made backups are never pruned
 PROJECTS_REV = 1
 ASSETS_REV = 1
 DHASH_CACHE: dict[str, int] = {}
+_SSE_LOCK = threading.Lock()
+_SSE_LISTENERS: set[tuple[Any, Any]] = set()
+
+
+def _sse_enqueue(q: asyncio.Queue, msg: Any) -> None:
+    if q.full():
+        try:
+            q.get_nowait()
+        except Exception:
+            pass
+    try:
+        q.put_nowait(msg)
+    except Exception:
+        pass
+
+
+def _close_all_sse_clients() -> None:
+    """Wake and gracefully terminate all open SSE streams on server shutdown."""
+    with _SSE_LOCK:
+        listeners = list(_SSE_LISTENERS)
+        _SSE_LISTENERS.clear()
+    for loop, q in listeners:
+        try:
+            loop.call_soon_threadsafe(_sse_enqueue, q, None)
+        except Exception:
+            pass
+
+
+def _notify_clients(kind: str, **payload: Any) -> None:
+    """Push lightweight change notifications to connected SSE desktop/browser clients."""
+    with _SSE_LOCK:
+        if not _SSE_LISTENERS:
+            return
+        listeners = list(_SSE_LISTENERS)
+    msg = {"type": kind, "projects_rev": PROJECTS_REV, "assets_rev": ASSETS_REV, **payload}
+    for loop, q in listeners:
+        try:
+            loop.call_soon_threadsafe(_sse_enqueue, q, msg)
+        except Exception:
+            pass
+
+
+MED_LOD_MAX = 1440
+
+
+def _med_lod_path(asset_id: str) -> Path:
+    safe_id = re.sub(r"[^a-zA-Z0-9_-]", "", str(asset_id or ""))
+    return THUMBS_DIR / f"{safe_id}_m{MED_LOD_MAX}.webp"
 
 
 def _now_iso() -> str:
@@ -329,9 +379,12 @@ def _prune_missing_assets(force: bool = False) -> list[dict]:
                 from PIL import Image
                 with Image.open(orig) as im:
                     im = im.convert("RGB")
-                    im.thumbnail((420, 420), Image.Resampling.LANCZOS)
+                    im.thumbnail((520, 520), Image.Resampling.LANCZOS)
                     THUMBS_DIR.mkdir(parents=True, exist_ok=True)
-                    im.save(THUMBS_DIR / tname, "JPEG", quality=82, optimize=True)
+                    if tname.lower().endswith(".webp"):
+                        im.save(THUMBS_DIR / tname, "WEBP", quality=86, method=4)
+                    else:
+                        im.save(THUMBS_DIR / tname, "JPEG", quality=86, optimize=True)
             except Exception:
                 pass
         if "animated" not in a:
@@ -345,11 +398,12 @@ def _prune_missing_assets(force: bool = False) -> list[dict]:
             filename = a.get("filename")
             if a["id"] in gone and (not filename or not (ASSETS_DIR / filename).is_file()):
                 tname = a.get("thumb_filename") or ""
-                if tname:
-                    try:
-                        (THUMBS_DIR / tname).unlink(missing_ok=True)
-                    except Exception:
-                        pass
+                for fp in (THUMBS_DIR / tname if tname else None, _med_lod_path(a["id"])):
+                    if fp:
+                        try:
+                            fp.unlink(missing_ok=True)
+                        except Exception:
+                            pass
                 continue
             f = flags.get(a["id"])
             if f and "animated" not in a:
@@ -408,6 +462,7 @@ def save_assets(assets: list[dict]) -> None:
         _atomic_write_json(ASSETS_INDEX_FILE, {"assets": assets})
         _ASSETS_CACHE["sig"], _ASSETS_CACHE["list"] = _assets_sig(), assets
         ASSETS_REV += 1
+    _notify_clients("assets")
 
 
 def _asset_category(a: dict) -> str:
@@ -513,6 +568,7 @@ def save_projects(projects: list[dict]) -> None:
     with DATA_LOCK:
         _atomic_write_json(PROJECTS_INDEX_FILE, {"projects": projects})
         PROJECTS_REV += 1
+    _notify_clients("projects")
 
 
 def _safe_project_dir(project_id: str) -> Path:
@@ -655,6 +711,7 @@ def _record_board_commit(
                 p["updated_at"] = _now_iso()
                 break
         save_projects(projects)
+        _notify_clients("board", project_id=project_id, rev=rev, actor=actor)
         return rev
 
 
@@ -703,6 +760,7 @@ def _apply_history_index(project_id: str, new_index: Optional[int] = None, step:
         _atomic_write_json(bp, board)
         hist["index"] = new_index
         _save_history(project_id, hist)
+        _notify_clients("board", project_id=project_id, rev=board["rev"])
         return {
             "board": board,
             "rev": board["rev"],
@@ -1482,7 +1540,15 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
 
 init_storage()
 
-app = FastAPI(title="RefBoard Studio", version="2.1.0")
+@asynccontextmanager
+async def _app_lifespan(_app: FastAPI):
+    try:
+        yield
+    finally:
+        _close_all_sse_clients()
+
+
+app = FastAPI(title="RefBoard Studio", version="2.1.0", lifespan=_app_lifespan)
 # The UI is served from the same origin, so CORS is only needed for other local
 # tools. Never allow "*": any website open in the user's browser could otherwise
 # delete projects or write export folders to arbitrary paths.
@@ -1621,11 +1687,13 @@ async def _track_cli(request, call_next):
         _touch_agent(actor, method=request.method, path=request.url.path,
                      project_id=m.group(1) if m else None)
         AGENT_ACTIVITY["inflight"] = AGENT_ACTIVITY.get("inflight", 0) + 1
+        _notify_clients("agent", project_id=m.group(1) if m else None, agent=_agent_now(m.group(1) if m else ""))
         try:
             response = await call_next(request)
         finally:
             AGENT_ACTIVITY["inflight"] = max(0, AGENT_ACTIVITY.get("inflight", 1) - 1)
             AGENT_ACTIVITY["end"] = time.time()
+            _notify_clients("agent", project_id=m.group(1) if m else None, agent=_agent_now(m.group(1) if m else ""))
     else:
         response = await call_next(request)
     path = request.url.path
@@ -1633,6 +1701,9 @@ async def _track_cli(request, call_next):
         # The WebView2 profile otherwise mixes a cached app.js with a newer index.html
         # after an update, which breaks startup (splash never goes away).
         response.headers["Cache-Control"] = "no-cache"
+    elif (path.startswith("/assets/") or path.startswith("/thumbs/")) and response.status_code == 200:
+        # Filenames are SHA-256 content-hashed (and regenerated video posters bust cache with ?v=<mtime>).
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     return response
 
 
@@ -2553,13 +2624,53 @@ def api_delete_asset(
         if delete_file:
             still_used = any(a.get("filename") == target.get("filename") for a in remaining)
             if not still_used:
-                for p in (ASSETS_DIR / target["filename"], THUMBS_DIR / target["thumb_filename"]):
+                for p in (ASSETS_DIR / target["filename"], THUMBS_DIR / target["thumb_filename"], _med_lod_path(asset_id)):
                     try:
                         if p.exists():
                             p.unlink()
                     except Exception:
                         pass
     return {"deleted": asset_id, "assets_rev": ASSETS_REV}
+
+
+@app.api_route("/api/assets/{asset_id}/lod", methods=["GET", "HEAD"])
+def api_asset_medium_lod(asset_id: str):
+    """On-demand cached 1440px Lanczos LOD preview for high-resolution images (>1800px).
+    Gives Miro/Figma-grade mid-zoom clarity with ~10x lower decoded RAM and immutable caching."""
+    view = _asset_view()
+    asset = view["by_id"].get(asset_id)
+    if not asset:
+        raise HTTPException(status_code=404, detail="Görsel bulunamadı.")
+    orig = ASSETS_DIR / (asset.get("filename") or "")
+    if not orig.is_file():
+        raise HTTPException(status_code=404, detail="Görsel dosyası bulunamadı.")
+    if asset.get("kind") == "video" or asset.get("animated"):
+        return FileResponse(orig, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+    med = _med_lod_path(asset_id)
+    if not med.is_file():
+        try:
+            from PIL import Image, ImageOps
+            with Image.open(orig) as im:
+                im = ImageOps.exif_transpose(im)
+                if max(im.size) <= MED_LOD_MAX:
+                    return FileResponse(orig, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+                has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+                im = im.convert("RGBA" if has_alpha else "RGB")
+                im.thumbnail((MED_LOD_MAX, MED_LOD_MAX), Image.Resampling.LANCZOS)
+                THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+                tmp = med.with_suffix(f".{os.getpid()}_{threading.get_ident()}.tmp.webp")
+                try:
+                    im.save(tmp, "WEBP", quality=92, method=4)
+                    os.replace(tmp, med)
+                finally:
+                    tmp.unlink(missing_ok=True)
+        except Exception:
+            return FileResponse(orig, headers={"Cache-Control": "public, max-age=31536000, immutable"})
+    return FileResponse(
+        med,
+        media_type="image/webp",
+        headers={"Cache-Control": "public, max-age=31536000, immutable"},
+    )
 
 
 # --- Project, Board, History, Backup & Agent Action Endpoints ---
@@ -2964,7 +3075,7 @@ def api_delete_project(project_id: str, delete_assets: bool = Query(default=Fals
                     remaining_files = {a.get("filename") for a in remaining if a.get("filename")}
                     for a in removed:
                         if a.get("filename") and a["filename"] not in remaining_files:
-                            for fp in (ASSETS_DIR / a["filename"], THUMBS_DIR / (a.get("thumb_filename") or "")):
+                            for fp in (ASSETS_DIR / a["filename"], THUMBS_DIR / (a.get("thumb_filename") or ""), _med_lod_path(a["id"])):
                                 try:
                                     if fp.is_file():
                                         fp.unlink()
@@ -3194,6 +3305,46 @@ def api_get_board_rev(project_id: str):
     }
 
 
+@app.get("/api/events")
+async def api_events(request: Request):
+    """Server-Sent Events stream pushing board/asset/project/agent changes instantly (zero idle polling)."""
+    loop = asyncio.get_running_loop()
+    q: asyncio.Queue = asyncio.Queue(maxsize=64)
+    sub = (loop, q)
+    with _SSE_LOCK:
+        _SSE_LISTENERS.add(sub)
+
+    async def stream():
+        try:
+            hello = {"type": "hello", "projects_rev": PROJECTS_REV, "assets_rev": ASSETS_REV}
+            yield f"data: {json.dumps(hello, ensure_ascii=False)}\n\n"
+            while True:
+                if await request.is_disconnected():
+                    break
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=20.0)
+                    if msg is None:
+                        break
+                    yield f"data: {json.dumps(msg, ensure_ascii=False)}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": ping\n\n"
+        except (asyncio.CancelledError, GeneratorExit):
+            pass
+        finally:
+            with _SSE_LOCK:
+                _SSE_LISTENERS.discard(sub)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
 AGENT_BANNER_GRACE_S = 4
 
 
@@ -3223,7 +3374,7 @@ def _agent_now(project_id: str) -> Optional[dict]:
     else:
         doing = "çalışıyor"
     return {"actor": a.get("actor", "agent"), "name": _agent_name(a.get("actor", "agent")), "doing": doing,
-            "age": round(time.time() - a["t"], 1)}
+            "inflight": bool(a.get("inflight")), "age": round(time.time() - a["t"], 1)}
 
 
 @app.put("/api/projects/{project_id}/board")

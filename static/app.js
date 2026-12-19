@@ -125,6 +125,7 @@
 
     btnOpenImport: $("btnOpenImport"),
     btnExportMenu: $("btnExportMenu"),
+    btnAlwaysOnTop: $("btnAlwaysOnTop"),
     btnExportFullPng: $("btnExportFullPng"),
     btnBoardMenu: $("btnBoardMenu"),
     boardMenuPopover: $("boardMenuPopover"),
@@ -690,6 +691,7 @@
   // when an agent (CLI/API) changed the board while the user was editing.
   function markServerBoard(rev, sentJson = null) {
     state.boardRev = rev;
+    if (typeof rev === "number" && rev >= pendingBoardSyncRev) pendingBoardSyncRev = 0;
     state.baseBoard = JSON.parse(sentJson || JSON.stringify(state.board));
   }
 
@@ -792,17 +794,31 @@
   const ACTOR_NAMES = { user: "Sen", system: "Başlangıç", claude: "Claude", gemini: "Gemini", antigravity: "Gemini", codex: "Codex", kiro: "Kiro", cursor: "Cursor", windsurf: "Windsurf", agent: "Ajan" };
   function actorName(a) { return ACTOR_NAMES[a] || a || "?"; }
 
+  let agentBannerTimer = null;
   function showAgentBanner(a) {
     const b = $("agentBanner");
     if (!b) return;
+    clearTimeout(agentBannerTimer);
     if (!a) { b.classList.add("hidden"); return; }
     const who = a.name || "Ajan";
     $("agentBannerText").textContent = `${who} ${a.doing}…`;
     b.classList.remove("hidden");
+    if (!a.inflight) {
+      agentBannerTimer = setTimeout(() => { b.classList.add("hidden"); }, 4200);
+    }
+  }
+
+  let eventSource = null;
+  function closeEventStream() {
+    if (eventSource) {
+      try { eventSource.close(); } catch (_) {}
+      eventSource = null;
+    }
   }
 
   // Desktop window closing: finish saving, then tell the launcher it may stop the server.
   window.__refboardBeforeClose = async () => {
+    closeEventStream();
     try {
       const wait = (ms) => new Promise((r) => setTimeout(r, ms));
       for (let i = 0; i < 60 && state.saving; i++) await wait(50);
@@ -811,7 +827,7 @@
     } catch (_) { /* close anyway */ }
     window.chrome?.webview?.postMessage("close_ready");
   };
-  window.addEventListener("pagehide", flushOnClose);
+  window.addEventListener("pagehide", () => { closeEventStream(); flushOnClose(); });
   window.addEventListener("beforeunload", flushOnClose);
 
   async function undo() {
@@ -844,9 +860,63 @@
     }
   }
 
-  // Health & External AI-edit live sync polling (boards, projects & assets update without refresh)
+  // Real-time Server-Sent Events (SSE) live sync: zero idle polling, instant AI/external updates.
+  let sseConnected = false;
+  let sseHasOpenedOnce = false;
   let boardPoll = false;
-  setInterval(async () => {
+  let pendingBoardSyncRev = 0;
+  let sseAssetsTimer = null;
+  let sseOfflineTimer = null;
+
+  function isUiBusyForSync(project) {
+    return state.activeProjectId !== project || state.saving || state.editingNoteId
+      || dragOp || canvasMoving || drawerResizeOp || libThumbDrag;
+  }
+
+  async function syncProjectsFromServer() {
+    const pRes = await api("/api/projects");
+    state.projects = pRes.projects || [];
+    state.projectsRev = pRes.projects_rev ?? state.projectsRev;
+    renderProjectList();
+    renderAssetFilterChips();
+    if (state.projects.length && !state.projects.some((p) => p.id === state.activeProjectId)) {
+      state.activeProjectId = state.projects[0].id;
+      renderProjectList();
+      await loadBoard(state.activeProjectId);
+      return true;
+    }
+    return false;
+  }
+
+  async function syncActiveBoardFromServer(expectedRev = null) {
+    const project = state.activeProjectId;
+    if (!project) return;
+    if (expectedRev != null && state.boardRev != null && expectedRev <= state.boardRev) return;
+    if (isUiBusyForSync(project)) {
+      if (typeof expectedRev === "number") pendingBoardSyncRev = Math.max(pendingBoardSyncRev, expectedRev);
+      else pendingBoardSyncRev = Math.max(pendingBoardSyncRev, (state.boardRev || 0) + 1);
+      return;
+    }
+    pendingBoardSyncRev = 0;
+    if (state.isDirty) {
+      await saveBoardNow();
+    } else if (await loadBoard(project, true, { skipIf: () => state.isDirty || isUiBusyForSync(project), keepSelection: true })) {
+      toast("Pano güncellendi", "success", 1800);
+    }
+  }
+
+  function flushPendingBoardSync() {
+    if (!pendingBoardSyncRev) return;
+    if (state.boardRev != null && pendingBoardSyncRev <= state.boardRev) {
+      pendingBoardSyncRev = 0;
+      return;
+    }
+    const targetRev = pendingBoardSyncRev;
+    pendingBoardSyncRev = 0;
+    syncActiveBoardFromServer(targetRev).catch(() => {});
+  }
+
+  async function pollRevOnce() {
     if (!state.activeProjectId || boardPoll || canvasMoving || dragOp || drawerResizeOp || libThumbDrag) return;
     boardPoll = true;
     const project = state.activeProjectId;
@@ -858,32 +928,77 @@
         await loadAssets();
       }
       if (res.projects_rev != null && state.projectsRev != null && res.projects_rev !== state.projectsRev) {
-        const pRes = await api("/api/projects");
-        state.projects = pRes.projects || [];
-        state.projectsRev = pRes.projects_rev ?? state.projectsRev;
-        renderProjectList();
-        renderAssetFilterChips();
-        if (state.projects.length && !state.projects.some((p) => p.id === state.activeProjectId)) {
-          state.activeProjectId = state.projects[0].id;
-          renderProjectList();
-          await loadBoard(state.activeProjectId);
-          return;
-        }
+        if (await syncProjectsFromServer()) return;
       }
-      const busy = () => state.activeProjectId !== project || state.saving || state.editingNoteId || dragOp || canvasMoving || drawerResizeOp || libThumbDrag;
-      if (!busy() && res.rev != null && state.boardRev != null && res.rev !== state.boardRev) {
-        if (state.isDirty) {
-          await saveBoardNow();
-        } else if (await loadBoard(state.activeProjectId, true, { skipIf: () => state.isDirty || busy(), keepSelection: true })) {
-          toast("Pano güncellendi", "success", 1800);
-        }
+      if (res.rev != null && state.boardRev != null && res.rev !== state.boardRev) {
+        await syncActiveBoardFromServer(res.rev);
       }
     } catch (_) {
       // api() already flips setOnline(false) & shows offlineBanner!
     } finally {
       boardPoll = false;
     }
-  }, 1500);
+  }
+
+  function connectEvents() {
+    if (typeof EventSource === "undefined" || eventSource) return;
+    try {
+      const es = new EventSource("/api/events");
+      eventSource = es;
+      es.onopen = () => {
+        clearTimeout(sseOfflineTimer);
+        const isReconnect = sseHasOpenedOnce || !state.online;
+        sseHasOpenedOnce = true;
+        sseConnected = true;
+        if (!state.online) setOnline(true);
+        if (isReconnect) pollRevOnce();
+      };
+      es.onmessage = (ev) => {
+        if (!ev.data) return;
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (_) { return; }
+        if (msg.type === "hello") {
+          if (msg.assets_rev != null && state.assetsRev != null && msg.assets_rev !== state.assetsRev) {
+            loadAssets().catch(() => {});
+          }
+          if (msg.projects_rev != null && state.projectsRev != null && msg.projects_rev !== state.projectsRev) {
+            syncProjectsFromServer().catch(() => {});
+          }
+        } else if (msg.type === "board") {
+          if (msg.project_id === state.activeProjectId && msg.rev != null && msg.rev !== state.boardRev) {
+            syncActiveBoardFromServer(msg.rev).catch(() => {});
+          }
+        } else if (msg.type === "assets") {
+          if (msg.assets_rev != null && state.assetsRev != null && msg.assets_rev !== state.assetsRev) {
+            clearTimeout(sseAssetsTimer);
+            sseAssetsTimer = setTimeout(() => { loadAssets().catch(() => {}); }, 120);
+          }
+        } else if (msg.type === "projects") {
+          if (msg.projects_rev != null && state.projectsRev != null && msg.projects_rev !== state.projectsRev) {
+            syncProjectsFromServer().catch(() => {});
+          }
+        } else if (msg.type === "agent") {
+          if (!msg.project_id || msg.project_id === state.activeProjectId) {
+            showAgentBanner(msg.agent);
+          }
+        }
+      };
+      es.onerror = () => {
+        sseConnected = false;
+        clearTimeout(sseOfflineTimer);
+        sseOfflineTimer = setTimeout(() => {
+          if (!sseConnected && !document.hidden) pollRevOnce();
+        }, 1800);
+      };
+    } catch (_) {
+      sseConnected = false;
+    }
+  }
+
+  // Gentle fallback ONLY while SSE is disconnected (zero network traffic while SSE is open!)
+  setInterval(() => {
+    if (!sseConnected && !document.hidden) pollRevOnce();
+  }, 15000);
 
   // --- DATA LOADING ---
   async function loadHealth() {
@@ -1303,34 +1418,50 @@
     return true;
   }
 
-  // --- RENDERING ---
-  // Thumbnails are max 520px on their long side. Use the original as soon as the image is
-  // shown bigger than that on screen (world size × zoom × screen DPI), otherwise it looks soft.
-  const THUMB_MAX = 520;
-  function pickItemSrc(it, asset) {
+  // --- RENDERING (Universal 3-Tier Image LOD Pyramid — Miro/Figma standard) ---
+  // Tier 0: 520px WebP thumbnail (/thumbs/...) for tiny far-out overviews (< 84px screen size)
+  // Tier 1: 1440px cached Lanczos LOD (/api/assets/<id>/lod) for large >1800px images at mid-zoom (84–720px)
+  // Tier 2: Full original (/assets/...) at >= 84px for <=1800px images, or >= 720px for >1800px images.
+  // Upgrades monotonically (0 -> 1 -> 2, never downgrades = zero flicker) nearest viewport center first.
+  const LOD_MED_START_PX = 84;
+  const LOD_ORIG_HUGE_PX = 720;
+  const LOD_HUGE_DIM = 1800;
+  function assetMedLodUrl(asset) {
+    return `/api/assets/${encodeURIComponent(asset.id)}/lod`;
+  }
+  function pickItemLod(it, asset) {
     // GIF / animated WebP / video: the thumbnail is one still frame, so the canvas always plays the original.
-    if (asset.animated || asset.kind === "video") return asset.url;
-    if (!asset.thumb_url) return asset.url;
+    if (asset.animated || asset.kind === "video") return { tier: 2, url: asset.url };
+    if (!asset.thumb_url) return { tier: 2, url: asset.url };
     const screenPx = Math.max(it.w, it.h) * state.board.viewport.zoom * (window.devicePixelRatio || 1);
-    // 0.38 (~198px): switch to crisp original well before lossy WebP compression shows on medium views.
-    return screenPx > THUMB_MAX * 0.38 ? asset.url : asset.thumb_url;
+    if (screenPx < LOD_MED_START_PX) return { tier: 0, url: asset.thumb_url };
+    const maxDim = Math.max(asset.width || 0, asset.height || 0);
+    if (maxDim > LOD_HUGE_DIM && screenPx < LOD_ORIG_HUGE_PX) {
+      return { tier: 1, url: assetMedLodUrl(asset) };
+    }
+    return { tier: 2, url: asset.url };
+  }
+  function pickItemSrc(it, asset) {
+    return pickItemLod(it, asset).url;
   }
 
-  // Swap an <img> to the original only once that file is downloaded AND decoded, so the
-  // picture never blanks out in between (setting src directly shows nothing while loading).
-  function upgradeImg(img, url) {
+  // Swap an <img> to a higher LOD tier only once downloaded AND decoded, so it never blanks out.
+  function upgradeImg(img, url, tier = 2) {
     if (img.getAttribute("src") === url || img.dataset.pendingSrc === url) return;
     img.dataset.pendingSrc = url;
     const pre = new Image();
     pre.src = url;
     return pre.decode().then(() => {
-      if (img.dataset.pendingSrc === url) img.src = url;
-    }, () => { /* original failed to load: keep the thumbnail */ }).finally(() => {
+      if (img.dataset.pendingSrc === url) {
+        img.src = url;
+        img.dataset.lodTier = String(tier);
+      }
+    }, () => { /* higher tier failed to load: keep current image */ }).finally(() => {
       if (img.dataset.pendingSrc === url) delete img.dataset.pendingSrc;
     });
   }
 
-  // After zooming in, swap visible thumbnails for originals (never downgrades: no flicker).
+  // After zooming in, swap visible images monotonically to their target LOD tier nearest viewport center first.
   let srcUpgradeTimer = null;
   let srcUpgradeGeneration = 0;
   function scheduleSrcUpgrade() {
@@ -1340,22 +1471,32 @@
       if (canvasMoving || lightboxOpen()) return;
       const vp = state.board.viewport;
       const width = el.viewport.clientWidth, height = el.viewport.clientHeight;
+      const cx = width * 0.5, cy = height * 0.5;
       const byId = new Map(state.board.items.map((item) => [item.id, item]));
       const visibleImages = [];
       for (const dom of el.itemsLayer.querySelectorAll(".canvas-item")) {
         const it = byId.get(dom.dataset.itemId);
         const asset = it && state.assetsById[it.asset_id];
         const img = dom.querySelector("img");
-        if (!asset || asset.animated || !img || img.getAttribute("src") === asset.url) continue;
-        const visible = vp.x + (it.x + it.w) * vp.zoom > 0 && vp.x + it.x * vp.zoom < width
-          && vp.y + (it.y + it.h) * vp.zoom > 0 && vp.y + it.y * vp.zoom < height;
-        if (visible && pickItemSrc(it, asset) === asset.url) visibleImages.push({ img, url: asset.url });
+        if (!asset || asset.animated || !img) continue;
+        const curTier = Number(img.dataset.lodTier || (img.getAttribute("src") === asset.url ? 2 : 0));
+        if (curTier >= 2) continue;
+        const sx0 = vp.x + it.x * vp.zoom, sy0 = vp.y + it.y * vp.zoom;
+        const sx1 = vp.x + (it.x + it.w) * vp.zoom, sy1 = vp.y + (it.y + it.h) * vp.zoom;
+        const visible = sx1 > 0 && sx0 < width && sy1 > 0 && sy0 < height;
+        if (!visible) continue;
+        const target = pickItemLod(it, asset);
+        if (target.tier > curTier && img.getAttribute("src") !== target.url) {
+          const dist2 = ((sx0 + sx1) * 0.5 - cx) ** 2 + ((sy0 + sy1) * 0.5 - cy) ** 2;
+          visibleImages.push({ img, url: target.url, tier: target.tier, dist2 });
+        }
       }
-      for (let i = 0; i < visibleImages.length; i += 3) {
+      visibleImages.sort((a, b) => a.dist2 - b.dist2);
+      for (let i = 0; i < visibleImages.length; i += 4) {
         if (generation !== srcUpgradeGeneration || canvasMoving || lightboxOpen()) return;
-        await Promise.all(visibleImages.slice(i, i + 3).map(({ img, url }) => img.isConnected && upgradeImg(img, url)));
+        await Promise.all(visibleImages.slice(i, i + 4).map(({ img, url, tier }) => img.isConnected && upgradeImg(img, url, tier)));
       }
-    }, 50);
+    }, 35);
   }
 
   let canvasMoving = false, canvasIdleTimer = null, viewportFrame = 0;
@@ -1379,6 +1520,7 @@
     applyViewportTransform();
     syncBoardMedia();
     scheduleVideoPosters();
+    flushPendingBoardSync();
   }
   function queueViewportTransform() {
     if (!viewportFrame) viewportFrame = requestAnimationFrame(() => {
@@ -1500,47 +1642,88 @@
   }
 
   function renderFrames() {
-    el.framesLayer.innerHTML = "";
-    for (const f of state.board.frames) {
-      const div = document.createElement("div");
-      div.className = "canvas-frame";
-      if (state.selectedFrameId === f.id || state.selectedFrameIds.has(f.id)) div.classList.add("selected");
-      if (state.connecting) {
-        if (state.connecting.fromId === f.id) div.classList.add("connect-source");
-        if (state.connecting.hoverTargetId === f.id) div.classList.add("connect-target");
-      }
-      div.dataset.frameId = f.id;
-      div.style.left = `${f.x}px`;
-      div.style.top = `${f.y}px`;
-      div.style.width = `${f.w}px`;
-      div.style.height = `${f.h}px`;
-      div.style.setProperty("--frame-color", f.color || "#4ea8de");
-      div.style.setProperty("--frame-bg-alpha", String(f.bg_opacity != null ? f.bg_opacity : 0));
-
-      const itemCount = state.board.items.filter((it) => itemInsideFrame(it, f)).length;
-      const snapPort = (state.connecting && state.connecting.hoverTargetId === f.id) ? state.connecting.hoverPort : null;
-
-      div.innerHTML = `
-        <div class="frame-floating-head" data-frame-drag="${f.id}">
-          <div class="frame-title-group">
-            <span class="frame-color-dot"></span>
-            <span class="frame-title">${escapeHtml(f.title)}</span>
-            <span class="frame-count-pill">${itemCount}</span>
-          </div>
-          <button class="frame-more-btn" data-frame-more="${f.id}" type="button">${ICO.more}</button>
-        </div>
-        ${f.subtitle ? `<div class="frame-subtitle">${escapeHtml(f.subtitle)}</div>` : ""}
-        <div class="connect-port cp-n ${snapPort === "n" ? "snapped" : ""}" data-port="n" data-frame-id="${f.id}"></div>
-        <div class="connect-port cp-e ${snapPort === "e" ? "snapped" : ""}" data-port="e" data-frame-id="${f.id}"></div>
-        <div class="connect-port cp-s ${snapPort === "s" ? "snapped" : ""}" data-port="s" data-frame-id="${f.id}"></div>
-        <div class="connect-port cp-w ${snapPort === "w" ? "snapped" : ""}" data-port="w" data-frame-id="${f.id}"></div>
-        <div class="resize-handle rh-nw" data-frame-resize="nw" data-frame-id="${f.id}"></div>
-        <div class="resize-handle rh-ne" data-frame-resize="ne" data-frame-id="${f.id}"></div>
-        <div class="resize-handle rh-sw" data-frame-resize="sw" data-frame-id="${f.id}"></div>
-        <div class="resize-handle rh-se" data-frame-resize="se" data-frame-id="${f.id}"></div>
-      `;
-      el.framesLayer.appendChild(div);
+    // Reconcile existing .canvas-frame nodes in place (never wipes innerHTML = "" on redraw/SSE sync).
+    const existing = new Map();
+    for (const d of Array.from(el.framesLayer.children)) {
+      if (d.dataset.frameId) existing.set(d.dataset.frameId, d);
     }
+    const items = state.board.items || [];
+    const newNodes = document.createDocumentFragment();
+
+    for (const f of state.board.frames) {
+      let div = existing.get(f.id);
+      if (div) {
+        existing.delete(f.id);
+      } else {
+        div = document.createElement("div");
+        div.className = "canvas-frame";
+        div.dataset.frameId = f.id;
+        div.innerHTML = `
+          <div class="frame-floating-head" data-frame-drag="${f.id}">
+            <div class="frame-title-group">
+              <span class="frame-color-dot"></span>
+              <span class="frame-title"></span>
+              <span class="frame-count-pill"></span>
+            </div>
+            <button class="frame-more-btn" data-frame-more="${f.id}" type="button">${ICO.more}</button>
+          </div>
+          <div class="connect-port cp-n" data-port="n" data-frame-id="${f.id}"></div>
+          <div class="connect-port cp-e" data-port="e" data-frame-id="${f.id}"></div>
+          <div class="connect-port cp-s" data-port="s" data-frame-id="${f.id}"></div>
+          <div class="connect-port cp-w" data-port="w" data-frame-id="${f.id}"></div>
+          <div class="resize-handle rh-nw" data-frame-resize="nw" data-frame-id="${f.id}"></div>
+          <div class="resize-handle rh-ne" data-frame-resize="ne" data-frame-id="${f.id}"></div>
+          <div class="resize-handle rh-sw" data-frame-resize="sw" data-frame-id="${f.id}"></div>
+          <div class="resize-handle rh-se" data-frame-resize="se" data-frame-id="${f.id}"></div>
+        `;
+        newNodes.appendChild(div);
+      }
+
+      div.classList.toggle("selected", state.selectedFrameId === f.id || state.selectedFrameIds.has(f.id));
+      div.classList.toggle("connect-source", !!(state.connecting && state.connecting.fromId === f.id));
+      div.classList.toggle("connect-target", !!(state.connecting && state.connecting.hoverTargetId === f.id));
+
+      const lx = `${f.x}px`, ly = `${f.y}px`, lw = `${f.w}px`, lh = `${f.h}px`;
+      if (div.style.left !== lx) div.style.left = lx;
+      if (div.style.top !== ly) div.style.top = ly;
+      if (div.style.width !== lw) div.style.width = lw;
+      if (div.style.height !== lh) div.style.height = lh;
+      const fc = f.color || "#4ea8de";
+      if (div.style.getPropertyValue("--frame-color") !== fc) div.style.setProperty("--frame-color", fc);
+      const fba = String(f.bg_opacity != null ? f.bg_opacity : 0);
+      if (div.style.getPropertyValue("--frame-bg-alpha") !== fba) div.style.setProperty("--frame-bg-alpha", fba);
+
+      let itemCount = 0;
+      for (const it of items) if (itemInsideFrame(it, f)) itemCount++;
+      const titleEl = div.querySelector(".frame-title");
+      const titleTxt = f.title || "";
+      if (titleEl && titleEl.textContent !== titleTxt) titleEl.textContent = titleTxt;
+      const countEl = div.querySelector(".frame-count-pill");
+      const countTxt = String(itemCount);
+      if (countEl && countEl.textContent !== countTxt) countEl.textContent = countTxt;
+
+      let subEl = div.querySelector(":scope > .frame-subtitle");
+      if (f.subtitle) {
+        if (!subEl) {
+          subEl = document.createElement("div");
+          subEl.className = "frame-subtitle";
+          const headEl = div.querySelector(":scope > .frame-floating-head");
+          div.insertBefore(subEl, headEl ? headEl.nextSibling : div.firstChild);
+        }
+        if (subEl.textContent !== f.subtitle) subEl.textContent = f.subtitle;
+      } else if (subEl) {
+        subEl.remove();
+      }
+
+      const snapPort = (state.connecting && state.connecting.hoverTargetId === f.id) ? state.connecting.hoverPort : null;
+      for (const p of div.querySelectorAll(":scope > .connect-port")) {
+        p.classList.toggle("snapped", snapPort === p.dataset.port);
+      }
+    }
+
+    if (newNodes.childNodes.length) el.framesLayer.appendChild(newNodes);
+    for (const stale of existing.values()) stale.remove();
+    scheduleSelectionSync();
   }
 
   function renderArrows() {
@@ -1649,12 +1832,109 @@
       if (media.getAttribute("src") !== media.dataset.still) media.src = media.dataset.still;
     }
   }
+  // Adaptive weak-PC smoothness guard + staggered decoder ramp-up for simultaneous video playback:
+  // - Fast PCs keep adaptiveVideoCap = Infinity (ALL visible videos play simultaneously).
+  // - Staggering new decoders (up to 4 per animation frame, center/hovered/selected first) prevents
+  //   1-frame decode spikes when zooming out over 20–36+ videos on any machine.
+  // - If sustained frames exceed 36ms (< 28 FPS for 10+ consecutive frames) while > 6 videos play,
+  //   the guard silently steps down the cap without ever resetting currentTime, and auto-recovers smoothly.
+  let adaptiveVideoCap = Infinity;
+  let activePlayingVideos = 0;
+  let videoGuardRaf = 0;
+  let videoGuardPrevTs = 0;
+  let videoGuardSlowStreak = 0;
+  let videoGuardSmoothSince = 0;
+  let videoRampRaf = 0;
+  let videoRampQueue = [];
+
+  function stopVideoRamp() {
+    if (videoRampRaf) { cancelAnimationFrame(videoRampRaf); videoRampRaf = 0; }
+    videoRampQueue = [];
+  }
+
+  function stepVideoRamp() {
+    videoRampRaf = 0;
+    if (document.hidden || lightboxOpen() || !videoRampQueue.length) {
+      videoRampQueue = [];
+      return;
+    }
+    const batch = videoRampQueue.splice(0, 4);
+    for (const media of batch) {
+      if (!media.isConnected) continue;
+      if (!media.getAttribute("src")) media.src = media.dataset.videoUrl;
+      if (media.paused) media.play().catch(() => {});
+    }
+    if (videoRampQueue.length) {
+      videoRampRaf = requestAnimationFrame(stepVideoRamp);
+    }
+  }
+
+  function stopVideoGuard() {
+    if (videoGuardRaf) { cancelAnimationFrame(videoGuardRaf); videoGuardRaf = 0; }
+    videoGuardPrevTs = 0;
+    videoGuardSlowStreak = 0;
+    videoGuardSmoothSince = 0;
+  }
+
+  function tickVideoGuard(ts) {
+    videoGuardRaf = 0;
+    if (document.hidden || lightboxOpen() || (activePlayingVideos <= 6 && adaptiveVideoCap === Infinity)) {
+      stopVideoGuard();
+      return;
+    }
+    if (videoGuardPrevTs > 0 && !canvasMoving && !dragOp && !drawerResizeOp && !libThumbDrag) {
+      const dt = ts - videoGuardPrevTs;
+      if (dt >= 36 && activePlayingVideos > 6) {
+        videoGuardSlowStreak++;
+        videoGuardSmoothSince = 0;
+        if (videoGuardSlowStreak >= 10) {
+          videoGuardSlowStreak = 0;
+          const base = Number.isFinite(adaptiveVideoCap) ? Math.min(adaptiveVideoCap, activePlayingVideos) : activePlayingVideos;
+          const nextCap = Math.max(6, Math.floor(base * 0.65));
+          if (nextCap < adaptiveVideoCap) {
+            adaptiveVideoCap = nextCap;
+            syncBoardMedia();
+          }
+        }
+      } else {
+        videoGuardSlowStreak = 0;
+        if (adaptiveVideoCap < Infinity && dt < 22) {
+          if (!videoGuardSmoothSince) videoGuardSmoothSince = ts;
+          else if (ts - videoGuardSmoothSince > 20000) {
+            adaptiveVideoCap = Infinity;
+            videoGuardSmoothSince = 0;
+            syncBoardMedia();
+          }
+        } else {
+          videoGuardSmoothSince = 0;
+        }
+      }
+    }
+    videoGuardPrevTs = ts;
+    if (activePlayingVideos > 6 || adaptiveVideoCap < Infinity) {
+      videoGuardRaf = requestAnimationFrame(tickVideoGuard);
+    }
+  }
+
+  function ensureVideoGuard() {
+    if (document.hidden || lightboxOpen() || (activePlayingVideos <= 6 && adaptiveVideoCap === Infinity)) {
+      stopVideoGuard();
+    } else if (!videoGuardRaf) {
+      videoGuardPrevTs = 0;
+      videoGuardRaf = requestAnimationFrame(tickVideoGuard);
+    }
+  }
+
   function syncBoardMedia() {
     const blocked = document.hidden || lightboxOpen();
     const vp = state.board.viewport;
     const vw = el.viewport.clientWidth || 1280;
     const vh = el.viewport.clientHeight || 720;
     const leftEdge = el.leftDrawerWrap.classList.contains("collapsed") ? 0 : getDrawerWidth() + 12;
+    const centerX = (leftEdge + vw) * 0.5;
+    const centerY = vh * 0.5;
+    const visibleVideos = [];
+    stopVideoRamp();
 
     for (const media of boardMedia) {
       if (!media.isConnected) continue;
@@ -1670,13 +1950,48 @@
         continue;
       }
       if (!blocked && onScreen && w >= 24) {
-        if (!media.getAttribute("src")) media.src = media.dataset.videoUrl;
-        if (media.paused) media.play().catch(() => {});
+        const dist2 = ((x + w * 0.5) - centerX) ** 2 + ((y + h * 0.5) - centerY) ** 2;
+        const itemId = card.dataset.itemId || "";
+        const hovered = card.matches(":hover");
+        const selected = state.selectedItemIds.has(itemId);
+        visibleVideos.push({ media, dist2, prio: (hovered ? 2 : 0) + (selected ? 1 : 0) });
       } else if (!media.paused) {
         // Off-screen videos pause in place at exact currentTime (never resets to 0!)
         media.pause();
       }
     }
+
+    if (visibleVideos.length <= 6 && adaptiveVideoCap < Infinity) {
+      adaptiveVideoCap = Infinity;
+    }
+
+    if (visibleVideos.length > 4) {
+      visibleVideos.sort((a, b) => (b.prio - a.prio) || (a.dist2 - b.dist2));
+    }
+    let playing = 0;
+    let startedNow = 0;
+    for (let i = 0; i < visibleVideos.length; i++) {
+      const { media } = visibleVideos[i];
+      if (i < adaptiveVideoCap) {
+        playing++;
+        if (media.paused) {
+          if (startedNow < 4) {
+            if (!media.getAttribute("src")) media.src = media.dataset.videoUrl;
+            media.play().catch(() => {});
+            startedNow++;
+          } else {
+            videoRampQueue.push(media);
+          }
+        }
+      } else if (!media.paused) {
+        media.pause();
+      }
+    }
+    if (videoRampQueue.length) {
+      videoRampRaf = requestAnimationFrame(stepVideoRamp);
+    }
+    activePlayingVideos = playing;
+    ensureVideoGuard();
   }
   function onMediaVisibility(entries) {
     let changed = false;
@@ -1692,9 +2007,11 @@
     if (changed && !canvasMoving) syncBoardMedia();
   }
   document.addEventListener("visibilitychange", () => {
+    videoGuardPrevTs = 0;
     syncBoardMedia();
     scheduleVideoPosters();
   });
+  window.addEventListener("focus", () => { videoGuardPrevTs = 0; });
   let cullTimer = null;
   function scheduleCull() {
     clearTimeout(cullTimer);
@@ -1725,11 +2042,12 @@
 
       const isVideo = asset.kind === "video";
       const want = pickItemSrc(it, asset);
+      const medUrl = !isVideo && !asset.animated ? assetMedLodUrl(asset) : null;
       let div = existing.get(it.id);
       let img = div ? div.querySelector(":scope > img, :scope > video") : null;
       const cur = img && (isVideo ? img.dataset.videoUrl : img.getAttribute("src"));
       const sameKind = !!img && (img.tagName === "VIDEO") === isVideo;
-      const canReuseDiv = !!div && sameKind && (cur === asset.url || cur === asset.thumb_url);
+      const canReuseDiv = !!div && sameKind && (cur === asset.url || cur === asset.thumb_url || (medUrl && cur === medUrl));
 
       if (canReuseDiv) {
         existing.delete(it.id);
@@ -1758,7 +2076,9 @@
           img.decoding = "async";
           img.draggable = false;
           img.alt = asset.title || "";
-          img.src = asset.thumb_url || want;
+          const initSrc = asset.thumb_url || want;
+          img.src = initSrc;
+          img.dataset.lodTier = initSrc === asset.url ? "2" : (medUrl && initSrc === medUrl ? "1" : "0");
         }
         div.innerHTML = `
           <div class="resize-handle rh-nw" data-item-resize="nw" data-item-id="${it.id}"></div>
@@ -1825,6 +2145,7 @@
     }
     if (mediaAdded) syncBoardMedia();
     scheduleSrcUpgrade();
+    scheduleSelectionSync();
   }
 
   // =========================================================================
@@ -1874,32 +2195,64 @@
   }
 
   function renderNotes() {
-    el.notesLayer.innerHTML = "";
-    for (const n of state.board.notes) {
-      const div = document.createElement("div");
-      const isHeading = n.kind === "heading";
-      div.className = "canvas-note" + (isHeading ? " canvas-heading" : "");
-      if (state.selectedNoteId === n.id || state.selectedNoteIds.has(n.id)) div.classList.add("selected");
-      div.dataset.noteId = n.id;
-      div.style.left = `${n.x}px`;
-      div.style.top = `${n.y}px`;
-      div.style.width = `${n.w}px`;
-      div.style.height = `${n.h}px`;
-      if (isHeading) {
-        div.style.background = "transparent";
-        div.style.color = n.color || "#e2e8f0";
-      } else {
-        div.style.background = n.color || "#fef08a";
-      }
-      div.innerHTML = `
-        <div class="note-content">${escapeHtml(n.text || "Çift tıkla…")}</div>
-        <div class="resize-handle rh-nw" data-note-resize="nw" data-note-id="${n.id}"></div>
-        <div class="resize-handle rh-ne" data-note-resize="ne" data-note-id="${n.id}"></div>
-        <div class="resize-handle rh-sw" data-note-resize="sw" data-note-id="${n.id}"></div>
-        <div class="resize-handle rh-se" data-note-resize="se" data-note-id="${n.id}"></div>
-      `;
-      el.notesLayer.appendChild(div);
+    // Reconcile existing .canvas-note nodes in place (never wipes active note typing or DOM identity).
+    const existing = new Map();
+    for (const d of Array.from(el.notesLayer.children)) {
+      if (d.dataset.noteId) existing.set(d.dataset.noteId, d);
     }
+    const newNodes = document.createDocumentFragment();
+
+    for (const n of state.board.notes) {
+      const isHeading = n.kind === "heading";
+      const isEditing = state.editingNoteId === n.id;
+      let div = existing.get(n.id);
+      if (div) {
+        existing.delete(n.id);
+      } else {
+        div = document.createElement("div");
+        div.className = "canvas-note";
+        div.dataset.noteId = n.id;
+        div.innerHTML = `
+          <div class="note-content"></div>
+          <div class="resize-handle rh-nw" data-note-resize="nw" data-note-id="${n.id}"></div>
+          <div class="resize-handle rh-ne" data-note-resize="ne" data-note-id="${n.id}"></div>
+          <div class="resize-handle rh-sw" data-note-resize="sw" data-note-id="${n.id}"></div>
+          <div class="resize-handle rh-se" data-note-resize="se" data-note-id="${n.id}"></div>
+        `;
+        newNodes.appendChild(div);
+      }
+
+      div.classList.toggle("canvas-heading", isHeading);
+      div.classList.toggle("selected", state.selectedNoteId === n.id || state.selectedNoteIds.has(n.id));
+      div.classList.toggle("editing", isEditing);
+
+      const lx = `${n.x}px`, ly = `${n.y}px`, lw = `${n.w}px`, lh = `${n.h}px`;
+      if (div.style.left !== lx) div.style.left = lx;
+      if (div.style.top !== ly) div.style.top = ly;
+      if (div.style.width !== lw) div.style.width = lw;
+      if (div.style.height !== lh) div.style.height = lh;
+      if (isHeading) {
+        if (div.style.background !== "transparent") div.style.background = "transparent";
+        const col = n.color || "#e2e8f0";
+        if (div.style.color !== col) div.style.color = col;
+      } else {
+        const bg = n.color || "#fef08a";
+        if (div.style.background !== bg) div.style.background = bg;
+        if (div.style.color) div.style.color = "";
+      }
+
+      const content = div.querySelector(":scope > .note-content");
+      if (content && !isEditing) {
+        if (content.isContentEditable) content.contentEditable = "false";
+        content.onpaste = null;
+        const txt = n.text || "Çift tıkla…";
+        if (content.textContent !== txt) content.textContent = txt;
+      }
+    }
+
+    if (newNodes.childNodes.length) el.notesLayer.appendChild(newNodes);
+    for (const stale of existing.values()) stale.remove();
+    scheduleSelectionSync();
   }
 
   function cleanupAssetCard(card) {
@@ -2999,6 +3352,7 @@
     state.selectedFrameIds.clear();
     state.selectedFrameId = null;
     state.selectedNoteId = null;
+    scheduleSelectionSync();
   }
 
   function placeAssetOnBoard(asset, wx, wy, selectNew = true) {
@@ -3224,6 +3578,7 @@
       state.editingNoteId = null;
       renderNotes();
     }
+    flushPendingBoardSync();
   }
 
   function startInlineNoteEdit(nid) {
@@ -3266,6 +3621,7 @@
       const nid = d.dataset.noteId;
       d.classList.toggle("selected", state.selectedNoteId === nid || state.selectedNoteIds.has(nid));
     });
+    scheduleSelectionSync();
   }
 
   // Capture-phase click outside context menu ALWAYS closes it (even on stopPropagation buttons! #2)
@@ -3788,6 +4144,7 @@
     dragOp = null;
     el.viewport.classList.remove("panning");
     scheduleCanvasIdle();
+    if (!canvasMoving) flushPendingBoardSync();
 
     if (op.type === "connect-arrow") {
       const conn = state.connecting;
@@ -4996,9 +5353,10 @@
     try { renderAbout(await api("/api/update/check", { method: "POST" })); } catch (err) { toast(err.message, "error"); }
   };
 
-  // Tell the server what is selected so an agent can resolve "this image" / "this frame".
+  // Event-driven selection sync: notifies the server only when selection actually changes (zero idle timer).
   let lastSelSig = "";
-  setInterval(() => {
+  let selSyncTimer = null;
+  function scheduleSelectionSync() {
     if (!state.activeProjectId) return;
     const ids = [...state.selectedItemIds, ...state.selectedNoteIds, ...state.selectedFrameIds];
     if (state.selectedFrameId) ids.push(state.selectedFrameId);
@@ -5006,12 +5364,23 @@
     const uniq = [...new Set(ids)];
     const sig = `${state.activeProjectId}|${uniq.join(",")}`;
     if (sig === lastSelSig) return;
-    lastSelSig = sig;
-    api(`/api/projects/${state.activeProjectId}/selection`, {
-      method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: uniq }),
-    }).catch(() => { lastSelSig = ""; });
-  }, 700);
+    clearTimeout(selSyncTimer);
+    selSyncTimer = setTimeout(() => {
+      selSyncTimer = null;
+      if (!state.activeProjectId) return;
+      const curIds = [...state.selectedItemIds, ...state.selectedNoteIds, ...state.selectedFrameIds];
+      if (state.selectedFrameId) curIds.push(state.selectedFrameId);
+      if (state.selectedNoteId) curIds.push(state.selectedNoteId);
+      const curUniq = [...new Set(curIds)];
+      const curSig = `${state.activeProjectId}|${curUniq.join(",")}`;
+      if (curSig === lastSelSig) return;
+      lastSelSig = curSig;
+      api(`/api/projects/${state.activeProjectId}/selection`, {
+        method: "PUT", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ids: curUniq }),
+      }).catch(() => { lastSelSig = ""; });
+    }, 150);
+  }
 
   // --- AGENT CONNECTION PANEL ---
   function agoText(iso) {
@@ -5169,6 +5538,16 @@
     e.stopPropagation();
     openExportFoldersModal();
   };
+  if (el.btnAlwaysOnTop && window.chrome?.webview) {
+    el.btnAlwaysOnTop.classList.remove("hidden");
+    el.btnAlwaysOnTop.onclick = () => window.chrome.webview.postMessage("toggle_topmost");
+    window.__refboardOnTopMostChanged = (on, silent) => {
+      el.btnAlwaysOnTop.classList.toggle("active", !!on);
+      el.btnAlwaysOnTop.title = on ? "Üstte Sabitlemeyi Kapat (Her Zaman Üstte Açık)" : "Her Zaman Üstte Tut";
+      if (!silent) toast(on ? "Pencere üstte sabitlendi" : "Üstte sabitleme kapatıldı", "info", 1400);
+    };
+    try { window.chrome.webview.postMessage("query_topmost"); } catch (_) {}
+  }
   el.btnBoardMenu.onclick = (e) => {
     e.stopPropagation();
     const open = el.boardMenuPopover.classList.contains("hidden");
@@ -5554,6 +5933,7 @@
       try { performance.mark("rb-init-done"); } catch (_) {}
     }
     loadAssets().catch(() => {});
+    connectEvents();
   }
   init();
 })();
