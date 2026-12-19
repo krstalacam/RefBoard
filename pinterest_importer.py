@@ -681,6 +681,12 @@ def save_image_bytes(
         thumb_img.save(tmp_thumb, format="WEBP", quality=84)
         os.replace(tmp_thumb, thumb_path)
 
+    # Animated GIF / WebP / APNG: the canvas must show the original (the thumbnail is one still frame).
+    try:
+        animated = bool(getattr(img, "is_animated", False)) and int(getattr(img, "n_frames", 1) or 1) > 1
+    except Exception:
+        animated = False
+
     return {
         "filename": filename,
         "thumb_filename": thumb_filename,
@@ -688,4 +694,189 @@ def save_image_bytes(
         "height": h,
         "sha256": sha,
         "size_bytes": len(raw),
+        "animated": animated,
+        "kind": "image",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Short videos (screen recordings of game effects etc.): .mp4 / .m4v / .mov / .webm
+# ---------------------------------------------------------------------------
+VIDEO_EXTS = (".mp4", ".m4v", ".mov", ".webm")
+
+
+def is_video_ext(ext: str) -> bool:
+    return (ext or "").lower() in VIDEO_EXTS
+
+
+def _mp4_probe(raw: bytes) -> tuple[int, int, float]:
+    """(width, height, seconds) from the MP4/MOV box tree (moov > mvhd / trak > tkhd). 0s when unknown."""
+    import struct
+
+    def boxes(buf: bytes, start: int, end: int):
+        pos = start
+        while pos + 8 <= end:
+            size, typ = struct.unpack(">I4s", buf[pos:pos + 8])
+            hdr = 8
+            if size == 1 and pos + 16 <= end:
+                size = struct.unpack(">Q", buf[pos + 8:pos + 16])[0]
+                hdr = 16
+            elif size == 0:
+                size = end - pos
+            if size < hdr or pos + size > end:
+                return
+            yield typ, pos + hdr, pos + size
+            pos += size
+
+    w = h = 0
+    dur = 0.0
+    for typ, s, e in boxes(raw, 0, len(raw)):
+        if typ != b"moov":
+            continue
+        for t2, s2, e2 in boxes(raw, s, e):
+            if t2 == b"mvhd":
+                ver = raw[s2]
+                if ver == 1:
+                    ts, du = struct.unpack(">IQ", raw[s2 + 20:s2 + 32])
+                else:
+                    ts, du = struct.unpack(">II", raw[s2 + 12:s2 + 20])
+                dur = (du / ts) if ts else 0.0
+            elif t2 == b"trak":
+                for t3, s3, e3 in boxes(raw, s2, e2):
+                    if t3 != b"tkhd":
+                        continue
+                    ver = raw[s3]
+                    off = 88 if ver == 1 else 76  # width/height (16.16 fixed) are the last 8 bytes of tkhd
+                    tw, th = struct.unpack(">II", raw[s3 + off:s3 + off + 8])
+                    tw, th = tw >> 16, th >> 16
+                    if tw and th and not (w and h):
+                        w, h = tw, th
+        break
+    return w, h, dur
+
+
+def _webm_probe(raw: bytes) -> tuple[int, int, float]:
+    """Best-effort EBML walk for PixelWidth/PixelHeight/Duration; (0, 0, 0) when not found."""
+    import struct
+
+    def vint(buf: bytes, pos: int, keep_marker: bool):
+        first = buf[pos]
+        length = 1
+        mask = 0x80
+        while length <= 8 and not (first & mask):
+            length += 1
+            mask >>= 1
+        if length > 8:
+            raise ValueError("bad vint")
+        val = first if keep_marker else first & (mask - 1)
+        for b in buf[pos + 1:pos + length]:
+            val = (val << 8) | b
+        return val, length
+
+    masters = {0x18538067, 0x1654AE6B, 0xAE, 0xE0, 0x1549A966}
+    found: dict[int, float] = {}
+
+    def walk(start: int, end: int, depth: int = 0):
+        pos = start
+        while pos < end and depth < 6:
+            try:
+                eid, l1 = vint(raw, pos, True)
+                size, l2 = vint(raw, pos + l1, False)
+            except Exception:
+                return
+            body = pos + l1 + l2
+            if size >= (1 << (7 * l2)) - 1:  # unknown size: runs to the end of the parent
+                size = end - body
+            body_end = min(end, body + size)
+            if eid in masters:
+                walk(body, body_end, depth + 1)
+            elif eid in (0xB0, 0xBA):
+                found[eid] = int.from_bytes(raw[body:body_end], "big")
+            elif eid == 0x4489:
+                found[eid] = struct.unpack(">f" if body_end - body == 4 else ">d", raw[body:body_end])[0]
+            elif eid == 0x2AD7B1:
+                found[eid] = int.from_bytes(raw[body:body_end], "big")
+            pos = body_end
+
+    walk(0, min(len(raw), 4_000_000))
+    scale = found.get(0x2AD7B1, 1_000_000) or 1_000_000
+    dur = (found.get(0x4489, 0.0) * scale) / 1e9
+    return int(found.get(0xB0, 0)), int(found.get(0xBA, 0)), float(dur)
+
+
+def _video_placeholder_poster(w: int, h: int) -> Image.Image:
+    """A dark card with a play triangle, used until a real still frame exists."""
+    from PIL import ImageDraw
+    scale = 520.0 / max(w, h)
+    pw, ph = max(120, int(w * scale)), max(120, int(h * scale))
+    im = Image.new("RGB", (pw, ph), (24, 27, 38))
+    d = ImageDraw.Draw(im)
+    r = min(pw, ph) // 6
+    cx, cy = pw // 2, ph // 2
+    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=(46, 52, 72), outline=(96, 165, 250), width=3)
+    d.polygon([(cx - r // 3, cy - r // 2), (cx - r // 3, cy + r // 2), (cx + r // 2, cy)], fill=(96, 165, 250))
+    return im
+
+
+def _ffmpeg_poster(src: Path, out: Path, seconds: float) -> bool:
+    """Optional: a real still frame when ffmpeg happens to be installed. Never required."""
+    import shutil
+    import subprocess
+    exe = shutil.which("ffmpeg")
+    if not exe:
+        return False
+    try:
+        subprocess.run([exe, "-y", "-loglevel", "error", "-ss", f"{max(0.0, seconds):.2f}", "-i", str(src),
+                        "-frames:v", "1", "-vf", "scale='min(520,iw)':-2", "-c:v", "libwebp", "-quality", "84", str(out)],
+                       check=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return out.exists() and out.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def save_video_bytes(raw: bytes, assets_dir: Path, thumbs_dir: Path, ext_hint: str = ".mp4") -> dict:
+    """Stores a short video as-is and writes a poster thumbnail (real frame when ffmpeg exists,
+    otherwise a placeholder the app later replaces with a frame it captures itself)."""
+    assets_dir.mkdir(parents=True, exist_ok=True)
+    thumbs_dir.mkdir(parents=True, exist_ok=True)
+    ext = (ext_hint or ".mp4").lower()
+    if ext not in VIDEO_EXTS:
+        ext = ".mp4"
+    sha = hashlib.sha256(raw).hexdigest()
+    try:
+        w, h, dur = _webm_probe(raw) if ext == ".webm" else _mp4_probe(raw)
+    except Exception:
+        w, h, dur = 0, 0, 0.0
+    if not (w and h):
+        w, h = 1280, 720  # unknown: assume 16:9 (the player letterboxes correctly anyway)
+
+    base_name = f"vid_{sha[:12]}"
+    filename = f"{base_name}{ext}"
+    full_path = assets_dir / filename
+    if not full_path.exists() or full_path.stat().st_size != len(raw):
+        tmp_path = full_path.with_suffix(f"{full_path.suffix}.{os.getpid()}.part")
+        tmp_path.write_bytes(raw)
+        os.replace(tmp_path, full_path)
+
+    thumb_filename = f"{base_name}_thumb.webp"
+    thumb_path = thumbs_dir / thumb_filename
+    poster_real = False
+    if not thumb_path.exists():
+        tmp_thumb = thumb_path.with_suffix(f".{os.getpid()}.part.webp")
+        if _ffmpeg_poster(full_path, tmp_thumb, min(0.5, dur / 2 if dur else 0.5)):
+            poster_real = True
+        else:
+            _video_placeholder_poster(w, h).save(tmp_thumb, format="WEBP", quality=84)
+        os.replace(tmp_thumb, thumb_path)
+    return {
+        "filename": filename,
+        "thumb_filename": thumb_filename,
+        "width": w,
+        "height": h,
+        "sha256": sha,
+        "size_bytes": len(raw),
+        "animated": True,
+        "kind": "video",
+        "duration": round(dur, 2),
+        "poster": poster_real,
     }

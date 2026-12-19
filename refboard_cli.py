@@ -267,7 +267,10 @@ def _project_lines(res: dict) -> list[str]:
     lines = []
     for p in sorted(res["projects"], key=last_used, reverse=True):
         mark = "  ← uygulamada açık" if p["id"] == open_id else ""
-        lines.append(f"{p['id']:28s} | {p['name']} ({p['item_count']} görsel, {p['frame_count']} çerçeve)"
+        fb = ""
+        if p.get("liked_count") or p.get("disliked_count"):
+            fb = f", ✓{p.get('liked_count', 0)} ✕{p.get('disliked_count', 0)}"
+        lines.append(f"{p['id']:28s} | {p['name']} ({p['item_count']} görsel, {p['frame_count']} çerçeve{fb})"
                      f" · son kullanım {_ago(last_used(p))}{mark}")
     return lines
 
@@ -307,6 +310,11 @@ def cmd_assets(args):
         b = _req("GET", f"/api/projects/{_project(args)}/board")["board"]
         used = {it["asset_id"] for it in (b.get("items") or [])}
         assets = [a for a in assets if (a["id"] in used if args.used else a["id"] not in used)]
+    if args.liked or args.disliked:
+        b = _req("GET", f"/api/projects/{_project(args)}/board")["board"]
+        want = "approve" if args.liked else "reject"
+        marked = {it["asset_id"] for it in (b.get("items") or []) if (it.get("feedback") or "") == want}
+        assets = [a for a in assets if a["id"] in marked]
     if args.limit:
         assets = assets[: args.limit]
     for a in assets:
@@ -376,10 +384,12 @@ def _match_where(it: dict, expr: str, is_unassigned: bool = False) -> bool:
                 return False
         elif tok.startswith("feedback="):
             want = tok.split("=", 1)[1].strip()
+            want = {"none": "", "unrated": "", "like": "approve", "liked": "approve",
+                    "dislike": "reject", "disliked": "reject"}.get(want, want)
             if (it.get("feedback") or "").strip().lower() != want:
                 return False
         else:
-            _die(f"Bilinmeyen --where filtresi: {tok!r}. Geçerliler: grayscale, primary, flip_x, has_note, opacity<1, unassigned, feedback=approve|reject|star")
+            _die(f"Bilinmeyen --where filtresi: {tok!r}. Geçerliler: grayscale, primary, flip_x, has_note, opacity<1, unassigned, feedback=approve|reject|star|none")
     return True
 
 
@@ -428,17 +438,31 @@ def cmd_board(args):
             _die(f"Çerçeve yok: {args.frame}. Mevcut: {', '.join(f['id'] for f in frames)}")
         unassigned, notes, arrows = [], [n for n in notes if any(
             in_frame(n, f) for f in frames if f["id"] == args.frame)], []
+    def fb_counts(its: list[dict]) -> dict:
+        c = {"approve": 0, "reject": 0, "star": 0, "none": 0}
+        for it in its:
+            k = (it.get("feedback") or "none")
+            c[k if k in c else "none"] += 1
+        return c
+
+    for fs in frame_summary:
+        fs["feedback_counts"] = fb_counts(fs["items"])
     if args.json:
         return _emit({
             "project": pid, "grayscale_all": b.get("grayscale_all", False),
+            "feedback_counts": fb_counts(items),
             "frames": frame_summary, "unassigned_items": unassigned, "notes": notes, "arrows": arrows,
         })
 
+    tot = fb_counts(items)
+    fb_hdr = f" | beğeni: ✓{tot['approve']} ✕{tot['reject']}" + (f" ★{tot['star']}" if tot["star"] else "") if (tot["approve"] or tot["reject"] or tot["star"]) else ""
     print(f"Proje: {pid} | {len(frames)} çerçeve, {len(items)} görsel ({len(unassigned)} serbest), "
-          f"{len(notes)} not, {len(arrows)} ok{' | GRİ TON AÇIK' if b.get('grayscale_all') else ''}")
+          f"{len(notes)} not, {len(arrows)} ok{' | GRİ TON AÇIK' if b.get('grayscale_all') else ''}{fb_hdr}")
     for fs in frame_summary:
         x, y, w, h = fs["rect"]
-        print(f"\n[{fs['id']}] {fs['title']}  rect=({x},{y},{w},{h})  {len(fs['items'])} görsel")
+        fc = fs["feedback_counts"]
+        fb_f = f"  ✓{fc['approve']} ✕{fc['reject']}" if (fc["approve"] or fc["reject"]) else ""
+        print(f"\n[{fs['id']}] {fs['title']}  rect=({x},{y},{w},{h})  {len(fs['items'])} görsel{fb_f}")
         if args.brief:
             continue
         for it in fs["items"]:
@@ -488,7 +512,7 @@ def cmd_items(args):
             continue
         if args.has_note and not (it.get("note") or "").strip():
             continue
-        if args.feedback and (it.get("feedback") or "").strip().lower() != args.feedback.lower():
+        if args.feedback and (it.get("feedback") or "").strip().lower() != ("" if args.feedback == "none" else args.feedback.lower()):
             continue
         out.append({
             **it,
@@ -883,6 +907,91 @@ def cmd_import_file(args):
     _sheet([r["asset"]["id"] for r in res.get("uploaded") or []])
 
 
+# --- like / dislike (the user marks images in the app; agents read and set the same marks) ---
+
+def cmd_like(args):
+    _set_feedback(args, "approve", "Beğenildi")
+
+
+def cmd_dislike(args):
+    _set_feedback(args, "reject", "Beğenilmedi")
+
+
+def cmd_unlike(args):
+    _set_feedback(args, "none", "Beğeni işareti kaldırıldı")
+
+
+def _set_feedback(args, value: str, label: str):
+    _run_actions(args, [{"type": "set_feedback", "item_ids": args.item_ids, "feedback": value}],
+                 f"{label}: {len(args.item_ids)} görsel")
+
+
+def cmd_feedback_reset(args):
+    mode = "liked" if args.liked else "disliked" if args.disliked else "starred" if args.starred else "all"
+    op = {"type": "reset_feedback", "mode": mode}
+    if args.frame:
+        op["frame_id"] = args.frame
+    scope = f"çerçeve {args.frame}" if args.frame else "tüm pano"
+    _run_actions(args, [op], f"Beğeniler sıfırlandı ({mode}, {scope})")
+
+
+def cmd_likes(args):
+    """What the user liked / disliked: counts, item list and contact-sheet pages (25 pictures per page)."""
+    pid = _project(args)
+    mode = "liked" if args.liked else "disliked" if args.disliked else "unrated" if args.unrated else "starred" if args.starred else None
+    params = {"mode": mode or "all", "per": args.per, "page": args.page or 1}
+    if args.frame:
+        params["frame_id"] = args.frame
+    res = _req("GET", f"/api/projects/{pid}/feedback", params=params)
+    t = res["totals"]
+    if mode is None:
+        if args.json:
+            return _emit({k: res[k] for k in ("project", "totals", "frames")})
+        print(f"Proje: {pid} — beğenilen {t['approve']}, beğenilmeyen {t['reject']}, yıldızlı {t['star']}, "
+              f"işaretsiz {t['none']} (toplam {t['all']})")
+        for f in res["frames"]:
+            print(f"  {(f['id'] or 'serbest'):24s} | {f['title'][:36]:36s} | ✓{f['approve']} ✕{f['reject']} işaretsiz {f['none']}")
+        print("Görmek için: likes --liked | --disliked | --unrated [--frame <id>] [--per 25] [--page N]")
+        return
+
+    pages = res["pages"]
+    wanted = [args.page] if args.page else list(range(1, min(pages, args.max_pages) + 1))
+    out_dir = Path(tempfile.gettempdir()) / "refboard" / f"likes_{pid}_{mode}{'_' + args.frame if args.frame else ''}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for old in out_dir.glob("sayfa_*.png"):
+        old.unlink(missing_ok=True)
+    label = {"liked": "Beğenilenler", "disliked": "Beğenilmeyenler", "unrated": "İşaretsiz", "starred": "Yıldızlılar"}[mode]
+    result = {"project": pid, "mode": mode, "total": res["total"], "pages": pages, "per": args.per, "sheets": [], "items": []}
+    if not args.json:
+        print(f"{label}: {res['total']} görsel" + (f" (çerçeve {args.frame})" if args.frame else "")
+              + f" · {pages} sayfa × {args.per}  | toplam: ✓{t['approve']} ✕{t['reject']} işaretsiz {t['none']}")
+    for pg in wanted:
+        if pg > pages:
+            _die(f"Sayfa yok: {pg} (toplam {pages}).")
+        page = res if pg == params["page"] else _req("GET", f"/api/projects/{pid}/feedback", params={**params, "page": pg})
+        items = page["items"]
+        result["items"].extend(items)
+        if not args.json:
+            for it in items:
+                what = it["note"] or it["title"]
+                print(f"  {it['item_id']} | {it['asset_id']} | [{it['frame_id'] or 'serbest'}] {it['frame_title'][:28]} | {what[:50]}"
+                      + (" [video]" if it.get("kind") == "video" else " [gif]" if it.get("animated") else ""))
+        if args.no_sheet or not items:
+            continue
+        data = _req("GET", f"/api/projects/{pid}/feedback/sheet", timeout=120, params={
+            "ids": ",".join(i["item_id"] for i in items), "cell": args.cell, "cols": 5,
+            "title": f"{label} — sayfa {pg}/{pages}"})["bytes"]
+        path = out_dir / f"sayfa_{pg}.png"
+        path.write_bytes(data)
+        result["sheets"].append(str(path.resolve()))
+        if not args.json:
+            print(f"Sayfa {pg}/{pages} ({len(items)} görsel, altında çerçeve adı): {path.resolve()}")
+    if args.json:
+        return _emit(result)
+    if not args.page and pages > len(wanted):
+        print(f"Not: {pages - len(wanted)} sayfa daha var; --page N ile iste.")
+
+
 # --- history / backups ---
 
 def cmd_history(args):
@@ -1041,6 +1150,13 @@ def cmd_changes(args):
         print(f"Değişiklikler ({res['since']}, {len(res['steps'])} adım, {who}):")
         for line in res["changes"] or ["(net fark yok)"]:
             print(f"  {line}")
+    fbd = res.get("feedback") or {}
+    parts = [f"{fbd[k]} {w}" for k, w in (("liked", "beğenildi"), ("disliked", "beğenilmedi"),
+                                           ("starred", "yıldızlandı"), ("cleared", "işareti kalktı")) if fbd.get(k)]
+    if parts:
+        t = res.get("feedback_totals") or {}
+        print("Beğeni: " + ", ".join(parts) + f"  (şu an: ✓{t.get('approve', 0)} ✕{t.get('reject', 0)} işaretsiz {t.get('none', 0)})"
+              + "  → ayrıntı için: likes --liked / --disliked")
     if sel.get("labels"):
         print("Seçili (uygulamada): " + "; ".join(sel["labels"]))
     if args.view:
@@ -1084,6 +1200,8 @@ def main():
     s.add_argument("project_id")
 
     s = add("assets", cmd_assets, "Kütüphane görselleri")
+    s.add_argument("--liked", action="store_true", help="Bu projede beğenilenler (-p gerekir)")
+    s.add_argument("--disliked", action="store_true", help="Bu projede beğenilmeyenler (-p gerekir)")
     s.add_argument("--unused", action="store_true", help="Projede kullanılmayanlar")
     s.add_argument("--used", action="store_true", help="Bu projede kullanılanlar")
     s.add_argument("--all", action="store_true", help="Tümünü sayfalı sheet ile göster (varsayılan 25'li)")
@@ -1099,14 +1217,14 @@ def main():
     s = add("board", cmd_board, "Pano içeriği (id, rect, başlık)")
     s.add_argument("--frame", help="Yalnızca bu çerçeve")
     s.add_argument("--brief", action="store_true", help="Yalnızca çerçeve özetleri")
-    s.add_argument("--where", help="Özellik filtresi: grayscale,primary,flip_x,has_note,opacity<1,feedback=approve")
+    s.add_argument("--where", help="Özellik filtresi: grayscale,primary,flip_x,has_note,opacity<1,feedback=approve|reject|none")
     s = add("items", cmd_items, "Görselleri özelliklerine göre filtrele")
     s.add_argument("--frame", help="Yalnızca bu çerçeve")
     s.add_argument("--grayscale", action="store_true")
     s.add_argument("--primary", action="store_true")
     s.add_argument("--flip-x", action="store_true")
     s.add_argument("--has-note", action="store_true")
-    s.add_argument("--feedback", choices=["approve", "reject", "star"])
+    s.add_argument("--feedback", choices=["approve", "reject", "star", "none"], help="none = işaretsiz")
     add("lint", cmd_lint, "Çakışma/taşma denetimi")
     add("release", cmd_release, "İş bitti: projeyi diğer ajanlara bırak")
     s = add("register", cmd_register, "RefBoard'un tanımadığı bir ajan kendini tanıtır (bir kez)")
@@ -1140,6 +1258,30 @@ def main():
         s.add_argument(f"--{flag}", action="store_true")
         s.add_argument(f"--no-{flag}", action="store_true")
 
+    s = add("like", cmd_like, "Görsel öğelerini Beğen olarak işaretle (kullanıcının sağ tık > Beğen'i ile aynı)")
+    s.add_argument("item_ids", nargs="+")
+    s = add("dislike", cmd_dislike, "Görsel öğelerini Beğenme olarak işaretle")
+    s.add_argument("item_ids", nargs="+")
+    s = add("unlike", cmd_unlike, "Beğen/Beğenme işaretini kaldır")
+    s.add_argument("item_ids", nargs="+")
+    s = add("feedback-reset", cmd_feedback_reset, "Beğenileri sıfırla (varsayılan: hepsi; geri alınabilir)")
+    s.add_argument("--liked", action="store_true", help="Yalnız beğenilenleri sıfırla")
+    s.add_argument("--disliked", action="store_true", help="Yalnız beğenilmeyenleri sıfırla")
+    s.add_argument("--starred", action="store_true", help="Yalnız yıldızlıları sıfırla")
+    s.add_argument("--all", action="store_true", help="Hepsini sıfırla (varsayılan)")
+    s.add_argument("--frame", help="Yalnız bu çerçevedekiler")
+    s = add("likes", cmd_likes, "Kullanıcının beğendikleri/beğenmedikleri: sayılar, liste ve sayfa sayfa kontak PNG")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--liked", action="store_true")
+    g.add_argument("--disliked", action="store_true")
+    g.add_argument("--unrated", action="store_true", help="İşaretsiz olanlar")
+    g.add_argument("--starred", action="store_true")
+    s.add_argument("--frame", help="Yalnız bu çerçeve")
+    s.add_argument("--per", type=int, default=25, help="Sayfa başına görsel (20-30 önerilir, varsayılan 25)")
+    s.add_argument("--page", type=int, help="Yalnız bu sayfa (yoksa hepsi, en çok --max-pages)")
+    s.add_argument("--max-pages", type=int, default=10)
+    s.add_argument("--cell", type=int, default=240, help="Hücre px")
+    s.add_argument("--no-sheet", action="store_true", help="PNG üretme, yalnız liste")
     s = add("delete-items", cmd_delete_items, "Görselleri panodan kaldır (kütüphanede kalır)")
     s.add_argument("item_ids", nargs="+")
     s = add("pack", cmd_pack, "Çerçeveyi diz (--fit: görselleri çerçeveyi dolduracak boyuta getir)")

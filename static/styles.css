@@ -624,7 +624,8 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .canvas-viewport.space-pan { cursor: grab !important; }
 
 .canvas-world { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
-.canvas-viewport.grayscale-all .canvas-item img { filter: grayscale(100%); }
+.canvas-viewport.grayscale-all .canvas-item img,
+.canvas-viewport.grayscale-all .canvas-item video { filter: grayscale(100%); }
 .icon-btn.active {
   background: rgba(59, 130, 246, 0.2);
   color: #60a5fa;
@@ -730,19 +731,32 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .canvas-item.primary::after { box-shadow: inset 0 0 0 3px var(--accent); }
 .canvas-item.selected::after { box-shadow: inset 0 0 0 3px var(--select-ring); }
 .canvas-item.primary.selected::after { box-shadow: inset 0 0 0 3px var(--accent), inset 0 0 0 6px rgba(96, 165, 250, 0.65); }
-.canvas-item img {
+.canvas-item img, .canvas-item video {
   width: 100%; height: 100%; display: block; object-fit: cover; border-radius: 5px;
-  pointer-events: none;
+  pointer-events: none; background: #0a0b0e;
 }
-.canvas-item.item-grayscale img { filter: grayscale(100%); }
-.canvas-item.item-flipx img { transform: scaleX(-1); }
+.canvas-item.item-grayscale img, .canvas-item.item-grayscale video { filter: grayscale(100%); }
+.canvas-item.item-flipx img, .canvas-item.item-flipx video { transform: scaleX(-1); }
+/* like / dislike: shown by a tick / cross badge; a disliked picture is also faded, never hidden */
+.canvas-item.fb-reject img, .canvas-item.fb-reject video { opacity: 0.45; filter: saturate(0.55); }
+.canvas-item.fb-reject.item-grayscale img, .canvas-item.fb-reject.item-grayscale video { filter: grayscale(100%); }
+.canvas-item.fb-approve::before, .canvas-item.fb-reject::before {
+  content: ""; position: absolute; inset: 0; border-radius: 6px; pointer-events: none; z-index: 2;
+  box-shadow: 0 0 0 calc(var(--fb-ring, 3px)) var(--fb-col);
+}
+.canvas-item.fb-approve { --fb-col: rgba(34, 197, 94, 0.9); }
+.canvas-item.fb-reject { --fb-col: rgba(239, 68, 68, 0.85); }
+.canvas-item.fb-hidden { display: none; }
 .item-feedback-badge {
-  position: absolute; top: 6px; right: 6px; z-index: 4;
-  width: 22px; height: 22px; border-radius: 6px;
+  position: absolute; z-index: 4;
+  width: min(var(--fb-size, 24px), 45%); aspect-ratio: 1; height: auto;
+  top: calc(var(--fb-size, 24px) * 0.22); right: calc(var(--fb-size, 24px) * 0.22);
+  border-radius: 28%;
   display: flex; align-items: center; justify-content: center;
-  font-size: 12px; font-weight: 700; color: #fff;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); pointer-events: none;
+  font-weight: 700; color: #fff; font-size: calc(var(--fb-size, 24px) * 0.6);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45); pointer-events: none;
 }
+.item-feedback-badge svg { width: 62%; height: 62%; }
 .item-feedback-badge.approve { background: rgba(22, 163, 74, 0.92); }
 .item-feedback-badge.reject { background: rgba(220, 38, 38, 0.92); }
 .item-feedback-badge.star { background: rgba(234, 179, 8, 0.94); color: #181a20; }
@@ -805,6 +819,50 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 }
 .ctx-fb-btn:hover { color: var(--text); background: var(--surface-hover); }
 .ctx-fb-btn.active { background: rgba(59, 130, 246, 0.2); color: #60a5fa; border-color: rgba(59, 130, 246, 0.45); }
+
+/* --- LIKE / DISLIKE FILTER (top bar) --- */
+.fb-bar { display: flex; align-items: center; gap: 2px; }
+.fb-seg {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px;
+  border-radius: 8px; border: 1px solid transparent; background: transparent; color: var(--text-muted);
+  font-family: inherit; font-size: 12px; font-weight: 500; cursor: pointer; white-space: nowrap;
+}
+.fb-seg b { font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text); opacity: 0.85; }
+.fb-seg:hover { background: var(--surface-hover); color: var(--text); }
+.fb-seg.active { background: rgba(59, 130, 246, 0.16); color: #60a5fa; border-color: rgba(59, 130, 246, 0.35); }
+.fb-seg.fb-approve svg { color: #22c55e; }
+.fb-seg.fb-reject svg { color: #ef4444; }
+.fb-seg.fb-approve.active { background: rgba(34, 197, 94, 0.16); color: #4ade80; border-color: rgba(34, 197, 94, 0.4); }
+.fb-seg.fb-reject.active { background: rgba(239, 68, 68, 0.16); color: #f87171; border-color: rgba(239, 68, 68, 0.4); }
+.fb-bar.hidden { display: none; }
+.popover-item:disabled { opacity: 0.4; cursor: default; }
+.popover-item:disabled:hover { background: transparent; }
+@media (max-width: 1250px) { .fb-seg.fb-approve .lbl, .fb-seg.fb-reject .lbl { display: none; } }
+@media (max-width: 1000px) {
+  .fb-seg[data-fb-filter="none"] .lbl, .fb-seg[data-fb-filter="all"] .lbl { display: none; }
+  .fb-seg[data-fb-filter="none"]::before { content: "○"; }
+  .fb-seg[data-fb-filter="all"]::before { content: "∗"; }
+}
+
+.ctx-hint { margin-left: auto; font-family: inherit; font-size: 10.5px; color: var(--text-dim); background: transparent; border: none; padding: 0; }
+.ctx-btn.ctx-like svg { color: #22c55e; }
+.ctx-btn.ctx-dislike svg { color: #ef4444; }
+.ctx-btn.ctx-like.active { background: rgba(34, 197, 94, 0.15); color: #4ade80; }
+.ctx-btn.ctx-dislike.active { background: rgba(239, 68, 68, 0.15); color: #f87171; }
+.lb-fb { border: 1px solid var(--border-strong); background: var(--surface-2); color: var(--text-muted); }
+.lb-fb svg { flex-shrink: 0; }
+.lb-like:hover, .lb-like.on { background: rgba(34, 197, 94, 0.18); color: #4ade80; border-color: rgba(34, 197, 94, 0.5); }
+.lb-dislike:hover, .lb-dislike.on { background: rgba(239, 68, 68, 0.18); color: #f87171; border-color: rgba(239, 68, 68, 0.5); }
+.lightbox-main video { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; background: #000; }
+.lightbox-main video.hidden, .lightbox-main img.hidden { display: none; }
+.asset-media-tag {
+  position: absolute; left: 5px; bottom: 5px; z-index: 2; padding: 1px 6px; border-radius: 5px;
+  font-size: 10px; font-weight: 700; color: #bfdbfe; background: rgba(10, 11, 15, 0.78); pointer-events: none;
+  transition: opacity 0.12s;
+}
+.asset-card.hov .asset-media-tag { opacity: 0; }
+.asset-card .asset-hover-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; z-index: 1; }
+.asset-card-overlay { z-index: 3; }
 
 /* ==========================================================================
    VERTICAL RIGHT-CLICK CONTEXT MENU (#6!)

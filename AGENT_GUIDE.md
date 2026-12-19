@@ -38,8 +38,17 @@ Don't re-run `board`/`snapshot` every turn — the ids you created are in your c
 - Find items by visual state (grayscale, flipped, primary, note, feedback) → `board -p <id> --where grayscale` or `items -p <id> --grayscale --flip-x --feedback reject`.
 - Look closely at anything: `view <id…>`, `view sel`, `view --region x,y,w,h` (`--max-dim 600` = cheaper).
 
+## Likes — what the user approved / rejected
+The user marks pictures in the app (right click → **Beğen** / **Beğenme** / **Temizle**, keys `L` `D` `U`) instead of sending you screenshots.
+A mark belongs to the board item: `feedback` = `approve` (liked), `reject` (disliked), `star`, or none. Learn from the liked ones, avoid what was disliked.
+- `likes -p <id>` → counts (board + per frame, cheap). `likes -p <id> --liked | --disliked | --unrated | --starred [--frame <fid>] [--per 25] [--page N]` → item list (item id, asset id, title, frame, note) **and one contact-sheet PNG per page** (25 pictures each, frame name under every picture; 100 likes = 4 pages). Open the PNGs, not each image.
+- When the user says "I liked some / look at what I picked" → `likes` first; "what did I just mark?" → `changes -p <id>` (it ends with a "Beğeni: …" line).
+- `like|dislike|unlike <item_id…>` set marks yourself. `feedback-reset [--liked|--disliked|--all] [--frame <fid>]` clears them (undoable); reset only when the user asks.
+- Also: `board --json` (item `feedback`, per-frame `feedback_counts`), `board --where feedback=approve|reject|none`, `items --feedback approve|reject|none`, `assets -p <id> --liked|--disliked`, `export-brief` (liked/disliked flags).
+- GIF, animated WebP and short videos (`.mp4`, `.webm`, ≤ 200 MB) import with `import-file` / drag-drop and play in the app; in sheets and PNGs a video shows one still frame (tagged VİDEO).
+
 ## JSON schema (`--json`)
-- `board --json`: `{project, grayscale_all, frames:[{id, title, subtitle, rect:[x,y,w,h], color, items:[{id, asset_id, title, z, is_primary, grayscale, flip_x, opacity, feedback, note, rect:[x,y,w,h]}]}], unassigned_items, notes, arrows}`
+- `board --json`: `{project, grayscale_all, feedback_counts:{approve,reject,star,none}, frames:[{id, title, subtitle, rect:[x,y,w,h], color, feedback_counts, items:[{id, asset_id, title, z, is_primary, grayscale, flip_x, opacity, feedback, note, rect:[x,y,w,h]}]}], unassigned_items, notes, arrows}`
 
 ## Batch format
 A JSON array (file path, inline string, or `-` for stdin). Each object = `type` + only the allowed fields below. Ids you set can be used later in the same batch.
@@ -63,6 +72,8 @@ A JSON array (file path, inline string, or `-` for stdin). Each object = `type` 
 | clear_board | keep_frames(false), keep_notes(false) — clears board items/frames/notes/arrows (assets stay; undoable) |
 | place_asset | asset_id, frame_id (auto-packs) or x/y, w(280), h(auto), z, is_primary, grayscale, flip_x, opacity, note, feedback, auto_pack |
 | update_item | item_id + x, y, w, h, z, is_primary, grayscale, flip_x, opacity, note, feedback(approve/reject/star/none) |
+| set_feedback | item_ids, feedback (`approve`=Beğen / `reject`=Beğenme / `star` / `none`) |
+| reset_feedback | mode (`all`/`liked`/`disliked`/`starred`), frame_id or item_ids (optional scope) — clears marks |
 | move_items / delete_items | item_ids, frame_id or x/y or dx/dy / item_ids (library asset stays) |
 | pack_frame | frame_id, gap(20), fit(false), reflow(true) |
 | create_note / create_heading / update_note / delete_note | id/note_id, text, x, y, w(280), h(170 or `"auto"`), color, kind(`note`/`heading`) |

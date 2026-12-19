@@ -45,6 +45,7 @@ from exporter import (
     item_in_frame,
     render_board_png,
     render_contact_sheet,
+    render_item_sheet,
     render_palette_strip_png,
     render_sectioned_contact_sheet,
 )
@@ -55,7 +56,10 @@ from pinterest_importer import (
     fetch_board_pins,
     fetch_board_sections,
     fetch_single_pin,
+    VIDEO_EXTS,
+    is_video_ext,
     save_image_bytes,
+    save_video_bytes,
     search_pins,
 )
 
@@ -144,6 +148,35 @@ def _board_snapshot(board: dict) -> dict:
         "arrows": board.get("arrows") or [],
         "grayscale_all": bool(board.get("grayscale_all", False)),
     }
+
+
+# --- Like / dislike marks on board items (item["feedback"]: approve=Beğen, reject=Beğenme, star=yıldız) ---
+
+FEEDBACK_ALIASES = {
+    "": "", "none": "", "clear": "", "unlike": "", "unrated": "",
+    "approve": "approve", "like": "approve", "liked": "approve",
+    "reject": "reject", "dislike": "reject", "disliked": "reject",
+    "star": "star", "starred": "star",
+}
+FEEDBACK_LABEL_TR = {"": "işaretsiz", "approve": "beğenildi", "reject": "beğenilmedi", "star": "yıldızlı"}
+FEEDBACK_MODES = {  # reset / list scopes -> which marks they cover
+    "all": ("approve", "reject", "star"), "liked": ("approve",), "approve": ("approve",),
+    "disliked": ("reject",), "reject": ("reject",), "starred": ("star",), "star": ("star",),
+}
+
+
+def _norm_feedback(value: Any) -> str:
+    key = str(value if value is not None else "").strip().lower()
+    if key not in FEEDBACK_ALIASES:
+        raise HTTPException(status_code=400, detail=f"Geçersiz feedback: {value!r} (approve/reject/star/none)")
+    return FEEDBACK_ALIASES[key]
+
+
+def _feedback_counts(items: list[dict]) -> dict[str, int]:
+    out = {"approve": 0, "reject": 0, "star": 0, "none": 0}
+    for it in items:
+        out[(it.get("feedback") or "none") if (it.get("feedback") or "none") in out else "none"] += 1
+    return out
 
 
 DEMO_NOTE = (
@@ -256,6 +289,18 @@ def init_storage() -> None:
                 _atomic_write_json(demo_board_path, _seed_demo_project())
 
 
+def _probe_animated(path: Path) -> bool:
+    """One-time check for libraries made before the `animated` flag existed (GIF / animated WebP / APNG)."""
+    if path.suffix.lower() not in (".gif", ".webp", ".png"):
+        return False
+    try:
+        from PIL import Image
+        with Image.open(path) as im:
+            return bool(getattr(im, "is_animated", False)) and int(getattr(im, "n_frames", 1) or 1) > 1
+    except Exception:
+        return False
+
+
 def _prune_missing_assets() -> list[dict]:
     """Removes library entries whose original image file no longer exists on disk,
     and regenerates missing thumbnails when the original still exists."""
@@ -289,6 +334,10 @@ def _prune_missing_assets() -> list[dict]:
                             im.save(tp, "JPEG", quality=82, optimize=True)
                     except Exception:
                         pass
+            if "animated" not in a:
+                a["animated"] = _probe_animated(orig)
+                a.setdefault("kind", "image")
+                changed = True
             kept.append(a)
         if changed:
             save_assets(kept)
@@ -360,7 +409,12 @@ def register_or_get_asset(
             "collection": col,
             "tags": [t for t in (tags or []) if t],
             "created_at": _now_iso(),
+            "kind": file_info.get("kind") or "image",
+            "animated": bool(file_info.get("animated")),
         }
+        if asset["kind"] == "video":
+            asset["duration"] = file_info.get("duration") or 0
+            asset["poster"] = bool(file_info.get("poster"))
         assets.insert(0, asset)
         save_assets(assets)
         return asset, True
@@ -588,6 +642,8 @@ _OP_FIELDS: dict[str, set[str]] = {
     "update_item": {"item_id", "x", "y", "w", "h", "z", "is_primary", "grayscale", "flip_x",
                     "opacity", "note", "feedback"},
     "delete_items": {"item_ids"},
+    "set_feedback": {"item_ids", "feedback"},
+    "reset_feedback": {"mode", "frame_id", "item_ids"},
     "pack_frame": {"frame_id", "gap", "fit", "reflow"},
     "create_frame": {"id", "title", "subtitle", "x", "y", "w", "h", "color", "bg_opacity"},
     "update_frame": {"frame_id", "title", "subtitle", "x", "y", "w", "h", "color", "bg_opacity", "with_items"},
@@ -609,6 +665,8 @@ _OP_REQUIRED: dict[str, tuple[str, ...]] = {
     "move_items": ("item_ids",),
     "update_item": ("item_id",),
     "delete_items": ("item_ids",),
+    "set_feedback": ("item_ids", "feedback"),
+    "reset_feedback": (),
     "pack_frame": ("frame_id",),
     "create_frame": ("title",),
     "update_frame": ("frame_id",),
@@ -1000,9 +1058,7 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
         else:
             x = int(op.get("x") or 0)
             y = int(op.get("y") or 0)
-        fb = str(op.get("feedback") or "").strip().lower()
-        if fb not in ("", "approve", "reject", "star"):
-            raise HTTPException(status_code=400, detail=f"Geçersiz feedback: {fb!r} (approve/reject/star)")
+        fb = _norm_feedback(op.get("feedback"))
         item = {
             "id": op.get("id") or f"itm_{uuid.uuid4().hex[:8]}",
             "asset_id": aid,
@@ -1065,14 +1121,50 @@ def _apply_single_action(board: dict, op: dict, assets_by_id: dict[str, dict], i
         if op.get("note") is not None:
             it["note"] = str(op["note"])
         if "feedback" in op:
-            fb = str(op.get("feedback") or "").strip().lower()
-            if fb in ("", "none"):
-                it.pop("feedback", None)
-            elif fb in ("approve", "reject", "star"):
+            fb = _norm_feedback(op.get("feedback"))
+            if fb:
                 it["feedback"] = fb
             else:
-                raise HTTPException(status_code=400, detail=f"Geçersiz feedback: {fb!r} (approve/reject/star)")
+                it.pop("feedback", None)
         return {"updated": iid}
+
+    if kind == "set_feedback":
+        ids = set(op.get("item_ids") or [])
+        need_ids(ids, items, "Görsel öğesi")
+        fb = _norm_feedback(op.get("feedback"))
+        changed = 0
+        for it in items:
+            if it["id"] not in ids:
+                continue
+            if (it.get("feedback") or "") != fb:
+                changed += 1
+            if fb:
+                it["feedback"] = fb
+            else:
+                it.pop("feedback", None)
+        return {"feedback": fb or "none", "items": len(ids), "changed": changed}
+
+    if kind == "reset_feedback":
+        mode = str(op.get("mode") or "all").strip().lower()
+        if mode not in FEEDBACK_MODES:
+            raise HTTPException(status_code=400, detail=f"Geçersiz mode: {mode!r} (all/liked/disliked/starred)")
+        marks = FEEDBACK_MODES[mode]
+        pool = items
+        if op.get("item_ids"):
+            ids = set(op["item_ids"])
+            need_ids(ids, items, "Görsel öğesi")
+            pool = [x for x in items if x["id"] in ids]
+        if op.get("frame_id"):
+            fid = op["frame_id"]
+            if not any(fr["id"] == fid for fr in frames):
+                raise HTTPException(status_code=404, detail=f"Çerçeve bulunamadı: {fid}")
+            pool = [x for x in pool if _frame_of(x, frames) == fid]
+        cleared = 0
+        for it in pool:
+            if (it.get("feedback") or "") in marks:
+                it.pop("feedback", None)
+                cleared += 1
+        return {"cleared": cleared, "mode": mode}
 
     if kind == "delete_items":
         ids = set(op.get("item_ids") or [])
@@ -1405,7 +1497,8 @@ SKILL_DESCRIPTION = (
     "Use for the user's local RefBoard reference-board app (PureRef/Miro-style moodboards): create or "
     "reorganize boards, frames, notes and arrows; find images on Pinterest and place them; look at the board "
     "or part of it; react to what the user just changed or selected in the app (\"this image\", \"how does it "
-    "look?\"); backups, undo, export. Drives refboard_cli.py. Not for general image editing."
+    "look?\"); see which pictures the user liked or disliked on the board (Beğen / Beğenme) as contact sheets; "
+    "backups, undo, export. Drives refboard_cli.py. Not for general image editing."
 )
 
 
@@ -1897,7 +1990,7 @@ def api_upload_assets(
             if not raw:
                 continue
             ext_hint = Path(f.filename or "image.png").suffix or ".png"
-            info = save_image_bytes(raw, ASSETS_DIR, THUMBS_DIR, ext_hint=ext_hint)
+            info = _save_media_bytes(raw, ext_hint)
             title = Path(f.filename or "Görsel").stem
             col = per_file_cols[idx] if idx < len(per_file_cols) and per_file_cols[idx] else collection.strip()
             asset, is_new = register_or_get_asset(
@@ -1920,7 +2013,17 @@ class ImportLocalAssetsRequest(BaseModel):
     paths: list[str] = []
 
 
-_LOCAL_IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"}
+_LOCAL_IMG_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"} | set(VIDEO_EXTS)
+MAX_VIDEO_BYTES = 200 * 1024 * 1024  # clips of effects, not films
+
+
+def _save_media_bytes(raw: bytes, ext_hint: str) -> dict:
+    """Image (incl. animated GIF/WebP) or short video -> stored file + thumbnail info."""
+    if is_video_ext(ext_hint):
+        if len(raw) > MAX_VIDEO_BYTES:
+            raise ValueError(f"Video çok büyük ({len(raw) // (1024 * 1024)} MB, sınır {MAX_VIDEO_BYTES // (1024 * 1024)} MB).")
+        return save_video_bytes(raw, ASSETS_DIR, THUMBS_DIR, ext_hint=ext_hint)
+    return save_image_bytes(raw, ASSETS_DIR, THUMBS_DIR, ext_hint=ext_hint)
 
 
 @app.post("/api/assets/import-local")
@@ -1953,7 +2056,7 @@ def api_import_local_assets(req: ImportLocalAssetsRequest):
             raise HTTPException(status_code=400, detail="Seçilen klasörde desteklenen görsel bulunamadı.")
         raise HTTPException(
             status_code=400,
-            detail="Yalnızca desteklenen görsel dosyaları (.png, .jpg, .webp, .gif) veya görsel içeren klasörler yüklenebilir.",
+            detail="Yalnızca desteklenen dosyalar (.png, .jpg, .webp, .gif, .mp4, .webm) veya bunları içeren klasörler yüklenebilir.",
         )
 
     results = []
@@ -1963,7 +2066,7 @@ def api_import_local_assets(req: ImportLocalAssetsRequest):
             raw = fpath.read_bytes()
             if not raw:
                 continue
-            info = save_image_bytes(raw, ASSETS_DIR, THUMBS_DIR, ext_hint=fpath.suffix or ".png")
+            info = _save_media_bytes(raw, fpath.suffix or ".png")
             asset, is_new = register_or_get_asset(
                 info,
                 title=fpath.stem or "Görsel",
@@ -2263,6 +2366,35 @@ def api_update_asset(asset_id: str, req: UpdateAssetRequest):
     raise HTTPException(status_code=404, detail="Görsel bulunamadı.")
 
 
+@app.post("/api/assets/{asset_id}/poster")
+def api_set_asset_poster(asset_id: str, file: UploadFile = File(...)):
+    """The app captures a real still frame of a video (no ffmpeg needed) and stores it as the thumbnail,
+    so contact sheets and exports show the clip instead of a placeholder."""
+    raw = file.file.read()
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+        im = im.convert("RGB")
+        im.thumbnail((520, 520), Image.Resampling.LANCZOS)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Poster görseli okunamadı: {e}")
+    with DATA_LOCK:
+        assets = load_assets()
+        a = next((x for x in assets if x["id"] == asset_id), None)
+        if not a:
+            raise HTTPException(status_code=404, detail="Görsel bulunamadı.")
+        if a.get("kind") != "video":
+            raise HTTPException(status_code=400, detail="Poster yalnızca videolar için.")
+        tp = THUMBS_DIR / a["thumb_filename"]
+        tmp = tp.with_suffix(f".{os.getpid()}.part.webp")
+        im.save(tmp, format="WEBP", quality=84)
+        os.replace(tmp, tp)
+        a["poster"] = True
+        save_assets(assets)
+    return {"ok": True, "assets_rev": ASSETS_REV}
+
+
 @app.delete("/api/assets/{asset_id}")
 def api_delete_asset(
     asset_id: str,
@@ -2319,6 +2451,8 @@ def api_list_projects():
         enriched.append({
             **p,
             "item_count": len(items),
+            "liked_count": sum(1 for it in items if it.get("feedback") == "approve"),
+            "disliked_count": sum(1 for it in items if it.get("feedback") == "reject"),
             "frame_count": len(b.get("frames") or []),
             "asset_ids": sorted({it["asset_id"] for it in items if it.get("asset_id")}),
         })
@@ -2492,6 +2626,9 @@ def _diff_snapshots(old: dict, new: dict, assets_by_id: dict) -> tuple[list[str]
             if k in ("x", "y", "w", "h", "id") or o.get(k) == n.get(k):
                 continue
             ov, nv = o.get(k), n.get(k)
+            if k == "feedback":
+                parts.append(f"beğeni {FEEDBACK_LABEL_TR.get(ov or '', ov)}→{FEEDBACK_LABEL_TR.get(nv or '', nv)}")
+                continue
             if isinstance(nv, str) and len(nv) > 40:
                 nv = nv[:40] + "…"
             if isinstance(ov, str) and len(ov) > 40:
@@ -2505,6 +2642,27 @@ def _diff_snapshots(old: dict, new: dict, assets_by_id: dict) -> tuple[list[str]
     return lines, changed
 
 
+def _feedback_delta(old: dict, new: dict) -> dict:
+    """Like/dislike marks that differ between two snapshots (new items count from 'işaretsiz')."""
+    before = {o["id"]: (o.get("feedback") or "") for o in old.get("items") or [] if o.get("id")}
+    moved = []
+    for o in new.get("items") or []:
+        oid = o.get("id")
+        if not oid:
+            continue
+        a, b = before.get(oid, ""), o.get("feedback") or ""
+        if a != b:
+            moved.append({"id": oid, "from": a or "none", "to": b or "none"})
+    out = {
+        "liked": sum(1 for m in moved if m["to"] == "approve"),
+        "disliked": sum(1 for m in moved if m["to"] == "reject"),
+        "starred": sum(1 for m in moved if m["to"] == "star"),
+        "cleared": sum(1 for m in moved if m["to"] == "none"),
+        "items": moved[:200],
+    }
+    return out
+
+
 @app.get("/api/projects/{project_id}/changes")
 def api_changes(
     project_id: str,
@@ -2516,7 +2674,8 @@ def api_changes(
     hist = _load_history(project_id)
     entries = hist.get("entries") or []
     if not entries:
-        return {"since": None, "steps": [], "changes": [], "changed_ids": [], "selection": _selection_info(project_id)}
+        return {"since": None, "steps": [], "changes": [], "changed_ids": [], "selection": _selection_info(project_id),
+                "feedback": _feedback_delta({}, {}), "feedback_totals": {}}
     idx = int(hist.get("index", len(entries) - 1))
     if steps:
         base, since = max(0, idx - steps), f"son {steps} adım"
@@ -2528,7 +2687,8 @@ def api_changes(
             base, since = max(0, idx - 1), "son adım"
     assets_by_id = {x["id"]: x for x in load_assets()}
     cur_snap = _load_snapshot(project_id, entries[idx])
-    lines, changed = _diff_snapshots(_load_snapshot(project_id, entries[base]), cur_snap, assets_by_id)
+    base_snap = _load_snapshot(project_id, entries[base])
+    lines, changed = _diff_snapshots(base_snap, cur_snap, assets_by_id)
     cur = _entity_index(cur_snap)
     return {
         "since": since,
@@ -2539,6 +2699,8 @@ def api_changes(
         "changes": lines,
         "changed_ids": [c for c in changed if c in cur and cur[c][0] != "arrows"],
         "selection": _selection_info(project_id),
+        "feedback": _feedback_delta(base_snap, cur_snap),
+        "feedback_totals": _feedback_counts(cur_snap.get("items") or []),
     }
 
 
@@ -2759,7 +2921,7 @@ def _import_project_file_map(file_map: dict[str, bytes], preview: bool = False) 
                 continue
             try:
                 ext = Path(str(meta.get("file") or "img.jpg")).suffix or ".jpg"
-                info = save_image_bytes(raw_img, ASSETS_DIR, THUMBS_DIR, ext_hint=ext)
+                info = _save_media_bytes(raw_img, ext)
                 asset, is_new = register_or_get_asset(
                     info,
                     title=meta.get("title") or "",
@@ -3006,6 +3168,104 @@ def api_lint(project_id: str):
     board = _read_json(bp, _blank_board())
     assets_by_id = {a["id"]: a for a in load_assets()}
     return {"warnings": lint_board(board, assets_by_id)}
+
+
+# --- Like / dislike overview for agents (item level) ---
+
+def _items_with_frames(board: dict) -> list[tuple[dict, Optional[dict]]]:
+    """Board items in reading order (frame order, then top-to-bottom, left-to-right) with their frame."""
+    frames = board.get("frames") or []
+    order = {f["id"]: i for i, f in enumerate(frames)}
+    out = []
+    for it in board.get("items") or []:
+        out.append((it, next((f for f in frames if item_in_frame(it, f)), None)))
+    out.sort(key=lambda p: (order.get(p[1]["id"], 10**6) if p[1] else 10**6, round(float(p[0].get("y", 0)) / 40), float(p[0].get("x", 0))))
+    return out
+
+
+@app.get("/api/projects/{project_id}/feedback")
+def api_feedback(
+    project_id: str,
+    mode: str = Query(default="all", description="all | liked | disliked | starred | unrated"),
+    frame_id: str = Query(default=""),
+    page: int = Query(default=1, ge=1),
+    per: int = Query(default=25, ge=1, le=60),
+):
+    bp = get_board_path(project_id)
+    if not bp.exists():
+        raise HTTPException(status_code=404, detail="Proje panosu bulunamadı.")
+    mode = mode.strip().lower()
+    if mode != "unrated" and mode not in FEEDBACK_MODES:
+        raise HTTPException(status_code=400, detail=f"Geçersiz mode: {mode!r} (all/liked/disliked/starred/unrated)")
+    board = _read_json(bp, _blank_board())
+    frames = board.get("frames") or []
+    if frame_id and not any(f["id"] == frame_id for f in frames):
+        raise HTTPException(status_code=404, detail=f"Çerçeve bulunamadı: {frame_id}. Mevcut: {', '.join(f['id'] for f in frames)}")
+    assets_by_id = {a["id"]: a for a in load_assets()}
+    rows = _items_with_frames(board)
+
+    per_frame: dict[str, dict] = {}
+    for it, f in rows:
+        key = f["id"] if f else "_none"
+        d = per_frame.setdefault(key, {"id": key if f else None, "title": f["title"] if f else "çerçeve dışı",
+                                       "approve": 0, "reject": 0, "star": 0, "none": 0})
+        k = it.get("feedback") or "none"
+        d[k if k in ("approve", "reject", "star") else "none"] += 1
+
+    marks = () if mode == "unrated" else FEEDBACK_MODES[mode]
+    picked = []
+    for it, f in rows:
+        if frame_id and (not f or f["id"] != frame_id):
+            continue
+        fb = it.get("feedback") or ""
+        if mode == "unrated" and fb:
+            continue
+        if mode != "unrated" and mode != "all" and fb not in marks:
+            continue
+        a = assets_by_id.get(it.get("asset_id")) or {}
+        picked.append({
+            "item_id": it["id"], "asset_id": it.get("asset_id"), "title": a.get("title", ""),
+            "frame_id": f["id"] if f else None, "frame_title": f["title"] if f else "çerçeve dışı",
+            "note": it.get("note", ""), "feedback": fb or "none", "is_primary": bool(it.get("is_primary")),
+            "kind": a.get("kind", "image"), "animated": bool(a.get("animated")),
+        })
+    pages = max(1, -(-len(picked) // per))
+    start = (page - 1) * per
+    return {
+        "project": project_id, "mode": mode, "frame_id": frame_id or None,
+        "totals": {**_feedback_counts(board.get("items") or []), "all": len(board.get("items") or [])},
+        "frames": list(per_frame.values()),
+        "total": len(picked), "page": page, "pages": pages, "per": per,
+        "items": picked[start:start + per],
+    }
+
+
+@app.get("/api/projects/{project_id}/feedback/sheet")
+def api_feedback_sheet(
+    project_id: str,
+    ids: str = Query(..., description="comma separated item ids"),
+    cell: int = Query(default=240, ge=80, le=520),
+    cols: int = Query(default=5, ge=1, le=10),
+    title: str = Query(default=""),
+):
+    bp = get_board_path(project_id)
+    if not bp.exists():
+        raise HTTPException(status_code=404, detail="Proje panosu bulunamadı.")
+    board = _read_json(bp, _blank_board())
+    assets_by_id = {a["id"]: a for a in load_assets()}
+    by_id = {it["id"]: (it, f) for it, f in _items_with_frames(board)}
+    entries = []
+    for iid in [x.strip() for x in ids.split(",") if x.strip()][:80]:
+        pair = by_id.get(iid)
+        if not pair or pair[0].get("asset_id") not in assets_by_id:
+            continue
+        it, f = pair
+        entries.append({"asset": assets_by_id[it["asset_id"]], "item_id": iid, "feedback": it.get("feedback") or "",
+                        "frame_title": f["title"] if f else "çerçeve dışı", "note": it.get("note", "")})
+    if not entries:
+        raise HTTPException(status_code=404, detail="Bu id'lerle eşleşen görsel öğesi yok.")
+    png = render_item_sheet(entries, ASSETS_DIR, cell=cell, cols=cols, title=title)
+    return Response(content=png, media_type="image/png")
 
 
 # --- History & Undo/Redo ---

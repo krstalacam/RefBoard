@@ -40,6 +40,10 @@
     folder: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
     chevR: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>`,
     check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    like: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    dislike: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
+    unmark: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>`,
+    reset: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>`,
     closeSm: `<svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
   };
 
@@ -64,6 +68,8 @@
     assetsRev: null,
     assets: [],
     assetsById: {},
+    fbFilter: "all",            // like/dislike filter: all | approve | reject | none
+    fbTally: { approve: 0, reject: 0, none: 0 }, // marks changed since the last save (history summary)
     assetFilterMode: "all",
     assetSearch: "",
     assetBoardFilter: "",
@@ -122,6 +128,12 @@
     btnOpenAgentModal: $("btnOpenAgentModal"),
     agentMenuDot: $("agentMenuDot"),
     agentModal: $("agentModal"),
+    fbBar: $("fbBar"),
+    fbResetPopover: $("fbResetPopover"),
+    btnFbReset: $("btnFbReset"),
+    lbVideo: $("lbVideo"),
+    lbLikeBtn: $("lbLikeBtn"),
+    lbDislikeBtn: $("lbDislikeBtn"),
     btnToggleTheme: $("btnToggleTheme"),
     themeToggleLabel: $("themeToggleLabel"),
 
@@ -585,7 +597,7 @@
   }
 
   function closeTopPopovers(exceptId = null) {
-    for (const pop of [el.projectPopover, el.frameJumpPopover, el.boardMenuPopover]) {
+    for (const pop of [el.projectPopover, el.frameJumpPopover, el.boardMenuPopover, el.fbResetPopover]) {
       if (pop && pop.id !== exceptId) pop.classList.add("hidden");
     }
   }
@@ -687,6 +699,7 @@
       return;
     }
     state.saving = true;
+    state.fbTally = { approve: 0, reject: 0, none: 0 };
     const pid = state.activeProjectId;
     let sentJson = "";
     const put = (board) => {
@@ -927,6 +940,60 @@
     renderAssetFilterChips();
     renderAssetGrid();
     renderBoardStats();
+    ensureVideoPosters();
+  }
+
+  // Videos get a placeholder thumbnail on import (no video decoder on the server). The app grabs a real
+  // frame once and sends it back, so contact sheets / exports / agents see the clip, not a placeholder.
+  const posterTried = new Set();
+  let posterBusy = false;
+  function captureVideoFrame(url) {
+    return new Promise((resolve) => {
+      const v = document.createElement("video");
+      v.muted = true; v.preload = "auto"; v.playsInline = true;
+      let done = false;
+      const finish = (blob) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        v.removeAttribute("src"); v.load();
+        resolve(blob);
+      };
+      const timer = setTimeout(() => finish(null), 15000);
+      v.addEventListener("error", () => finish(null));
+      v.addEventListener("loadedmetadata", () => {
+        try { v.currentTime = Math.min(1, Math.max(0.05, (v.duration || 1) / 3)); } catch (_) { finish(null); }
+      });
+      v.addEventListener("seeked", () => {
+        const k = Math.min(1, 520 / Math.max(v.videoWidth || 1, v.videoHeight || 1));
+        const c = document.createElement("canvas");
+        c.width = Math.max(1, Math.round((v.videoWidth || 1) * k));
+        c.height = Math.max(1, Math.round((v.videoHeight || 1) * k));
+        try {
+          c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+          c.toBlob((b) => finish(b), "image/webp", 0.84);
+        } catch (_) { finish(null); }
+      }, { once: true });
+      v.src = url;
+    });
+  }
+  async function ensureVideoPosters() {
+    if (posterBusy) return;
+    const todo = state.assets.filter((a) => a.kind === "video" && !a.poster && !posterTried.has(a.id));
+    if (!todo.length) return;
+    posterBusy = true;
+    try {
+      for (const a of todo) {
+        posterTried.add(a.id);
+        try {
+          const blob = await captureVideoFrame(a.url);
+          if (!blob) continue;
+          const fd = new FormData();
+          fd.append("file", blob, "poster.webp");
+          await api(`/api/assets/${a.id}/poster`, { method: "POST", body: fd });
+        } catch (_) { /* keep the placeholder */ }
+      }
+    } finally { posterBusy = false; }
   }
 
   async function loadProjects(selectId = null) {
@@ -969,6 +1036,7 @@
         if (p.id === state.activeProjectId) return;
         if (state.isDirty) await saveBoardNow();
         state.activeProjectId = p.id;
+        state.fbFilter = "all";
         renderProjectList();
         await loadBoard(p.id);
         requestAnimationFrame(() => fitAll());
@@ -1022,6 +1090,8 @@
   // shown bigger than that on screen (world size × zoom × screen DPI), otherwise it looks soft.
   const THUMB_MAX = 520;
   function pickItemSrc(it, asset) {
+    // GIF / animated WebP / video: the thumbnail is one still frame, so the canvas always plays the original.
+    if (asset.animated || asset.kind === "video") return asset.url;
     if (!asset.thumb_url) return asset.url;
     const screenPx = Math.max(it.w, it.h) * state.board.viewport.zoom * (window.devicePixelRatio || 1);
     // 0.6: the lossy WebP thumbnail already looks soft well before it is upscaled.
@@ -1069,6 +1139,9 @@
     // Keep frame border thickness (~1.8px) AND corner radius (~14px) visually consistent at every zoom (#1 & #6)
     el.world.style.setProperty("--frame-bw", `${Math.max(2, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`);
     el.world.style.setProperty("--frame-br", `${Math.max(18, Math.min(72, +(14 / vp.zoom).toFixed(1)))}px`);
+    // Like/dislike badge keeps ~24 screen px at every zoom (world px = screen px / zoom).
+    el.world.style.setProperty("--fb-size", `${Math.max(8, Math.min(120, +(24 / vp.zoom).toFixed(1)))}px`);
+    el.world.style.setProperty("--fb-ring", `${Math.max(2, Math.min(16, +(2.5 / vp.zoom).toFixed(1)))}px`);
     el.zoomLabel.textContent = `${Math.round(vp.zoom * 100)}%`;
     const gridSize = Math.max(12, 28 * vp.zoom);
     el.viewport.style.backgroundSize = `${gridSize}px ${gridSize}px`;
@@ -1097,6 +1170,7 @@
     renderFrameJumpList();
     renderAssetGrid();
     renderBoardStats();
+    renderFeedbackBar();
   }
 
   function renderBoardStats() {
@@ -1274,12 +1348,12 @@
   }
 
   function renderItems() {
-    // Re-use the existing <img> elements: re-creating them on every render (selection, save,
-    // agent update) made every picture blank out for a frame while it decoded again.
-    const prevImgs = new Map();
+    // Re-use the existing <img>/<video> elements: re-creating them on every render (selection, save,
+    // agent update) made every picture blank out for a frame (and restarted every video).
+    const prevMedia = new Map();
     for (const d of el.itemsLayer.children) {
-      const im = d.querySelector(":scope > img");
-      if (im && d.dataset.itemId) prevImgs.set(d.dataset.itemId, im);
+      const im = d.querySelector(":scope > img, :scope > video");
+      if (im && d.dataset.itemId) prevMedia.set(d.dataset.itemId, im);
     }
     el.itemsLayer.innerHTML = "";
     const sorted = [...state.board.items].sort((a, b) => (a.z || 0) - (b.z || 0));
@@ -1292,6 +1366,9 @@
       if (it.is_primary) div.classList.add("primary");
       if (it.grayscale) div.classList.add("item-grayscale");
       if (it.flip_x) div.classList.add("item-flipx");
+      const fb = fbOf(it);
+      if (fb === "approve" || fb === "reject" || fb === "star") div.classList.add(`fb-${fb}`);
+      if (!itemMatchesFbFilter(it)) div.classList.add("fb-hidden");
 
       div.dataset.itemId = it.id;
       div.style.left = `${it.x}px`;
@@ -1301,18 +1378,32 @@
       div.style.zIndex = String(it.z || 1);
       if (it.opacity != null && it.opacity < 1) div.style.opacity = String(it.opacity);
 
+      const isVideo = asset.kind === "video";
       const want = pickItemSrc(it, asset);
-      let img = prevImgs.get(it.id);
+      let img = prevMedia.get(it.id);
       const cur = img && img.getAttribute("src");
-      if (!img || (cur !== asset.url && cur !== asset.thumb_url)) {
-        img = document.createElement("img");
-        img.decoding = "async";
-        img.draggable = false;
-        img.alt = asset.title || "";
-        // A not-yet-loaded original starts as the (small, fast) thumbnail and upgrades in place.
-        img.src = want === asset.url && asset.thumb_url && !decodedOriginals.has(asset.url) ? asset.thumb_url : want;
+      const sameKind = !!img && (img.tagName === "VIDEO") === isVideo;
+      if (!img || !sameKind || (cur !== asset.url && cur !== asset.thumb_url)) {
+        if (isVideo) {
+          img = document.createElement("video");
+          img.muted = true; img.defaultMuted = true; img.loop = true; img.autoplay = true;
+          img.playsInline = true; img.preload = "auto"; img.disablePictureInPicture = true; img.draggable = false;
+          if (asset.thumb_url) img.poster = asset.thumb_url;
+          img.src = asset.url;
+        } else {
+          img = document.createElement("img");
+          img.decoding = "async";
+          img.draggable = false;
+          img.alt = asset.title || "";
+          // A not-yet-loaded original starts as the (small, fast) thumbnail and upgrades in place.
+          img.src = want === asset.url && asset.thumb_url && !decodedOriginals.has(asset.url) ? asset.thumb_url : want;
+        }
       }
+      const fbBadge = fb === "approve" ? `<div class="item-feedback-badge approve" title="Beğenildi">${ICO.like}</div>`
+        : fb === "reject" ? `<div class="item-feedback-badge reject" title="Beğenilmedi">${ICO.dislike}</div>`
+        : fb === "star" ? `<div class="item-feedback-badge star" title="Yıldızlı">★</div>` : "";
       div.innerHTML = `
+        ${fbBadge}
         ${it.note ? `<div class="item-caption">${escapeHtml(it.note)}</div>` : ""}
         <div class="resize-handle rh-nw" data-item-resize="nw" data-item-id="${it.id}"></div>
         <div class="resize-handle rh-ne" data-item-resize="ne" data-item-id="${it.id}"></div>
@@ -1320,9 +1411,166 @@
         <div class="resize-handle rh-se" data-item-resize="se" data-item-id="${it.id}"></div>
       `;
       div.prepend(img);
-      if (want === asset.url) upgradeImg(img, asset.url);
+      if (isVideo) { if (img.paused) img.play().catch(() => {}); }
+      else if (want === asset.url) upgradeImg(img, asset.url);
       el.itemsLayer.appendChild(div);
     }
+  }
+
+  // =========================================================================
+  // LIKE / DISLIKE  (item.feedback: "approve" = Beğen, "reject" = Beğenme, "star", or absent)
+  // =========================================================================
+  function fbOf(it) { return String(it.feedback || "").toLowerCase(); }
+
+  function itemMatchesFbFilter(it) {
+    const f = state.fbFilter;
+    if (f === "all") return true;
+    const v = fbOf(it);
+    return f === "none" ? !v : v === f;
+  }
+
+  function fbCounts() {
+    const c = { all: 0, approve: 0, reject: 0, none: 0 };
+    for (const it of state.board.items) {
+      const v = fbOf(it);
+      c.all++;
+      if (v === "approve") c.approve++;
+      else if (v === "reject") c.reject++;
+      else if (!v) c.none++;
+    }
+    return c;
+  }
+
+  function renderFeedbackBar() {
+    const bar = el.fbBar;
+    if (!bar) return;
+    const c = fbCounts();
+    // A filter that no longer matches anything (e.g. after a reset) would show an empty board: fall back.
+    if (state.fbFilter !== "all" && c[state.fbFilter] === 0 && c.all > 0) {
+      state.fbFilter = "all";
+      renderItems();
+    }
+    bar.classList.toggle("hidden", c.all === 0);
+    $("fbCntAll").textContent = String(c.all);
+    $("fbCntApprove").textContent = String(c.approve);
+    $("fbCntReject").textContent = String(c.reject);
+    $("fbCntNone").textContent = String(c.none);
+    bar.querySelectorAll(".fb-seg").forEach((b) => b.classList.toggle("active", b.dataset.fbFilter === state.fbFilter));
+  }
+
+  function setFbFilter(f) {
+    state.fbFilter = f;
+    // Hidden images must not stay selected (a delete/move would hit things the user can't see).
+    for (const id of [...state.selectedItemIds]) {
+      const it = state.board.items.find((x) => x.id === id);
+      if (it && !itemMatchesFbFilter(it)) state.selectedItemIds.delete(id);
+    }
+    renderItems();
+    renderFeedbackBar();
+  }
+  if (el.fbBar) {
+    el.fbBar.querySelectorAll(".fb-seg").forEach((b) => {
+      b.onclick = () => { setFbFilter(b.dataset.fbFilter); b.blur(); };
+    });
+  }
+
+  function setFeedback(ids, value) {
+    const set = new Set(ids);
+    const targets = state.board.items.filter((x) => set.has(x.id));
+    if (!targets.length) return;
+    let changed = 0;
+    for (const it of targets) {
+      if (fbOf(it) === value) continue;
+      changed++;
+      if (value) it.feedback = value; else delete it.feedback;
+    }
+    const label = value === "approve" ? "Beğenildi" : value === "reject" ? "Beğenilmedi" : "Beğeni işareti kaldırıldı";
+    if (!changed) { toast(`${label} (zaten öyle)`, "info", 1100); return; }
+    // With a filter on, the item may no longer match: drop it from the selection like setFbFilter does.
+    for (const it of targets) if (!itemMatchesFbFilter(it)) state.selectedItemIds.delete(it.id);
+    renderItems();
+    renderFeedbackBar();
+    state.fbTally[value || "none"] += changed;
+    scheduleSave(fbSummary());
+    toast(`${label}: ${changed} görsel`, value === "reject" ? "info" : "success", 1300);
+  }
+
+  // Saves are debounced (several quick marks become one history step), so the summary is the running total.
+  function fbSummary() {
+    const t = state.fbTally, p = [];
+    if (t.approve) p.push(`${t.approve} beğenildi`);
+    if (t.reject) p.push(`${t.reject} beğenilmedi`);
+    if (t.none) p.push(`${t.none} işareti kaldırıldı`);
+    return "Beğeni: " + (p.join(", ") || "güncellendi");
+  }
+
+  function setFeedbackOnSelection(value) {
+    const ids = [...state.selectedItemIds];
+    if (!ids.length) { toast("Önce görsel seç (sonra L / D / U)", "info", 1500); return; }
+    setFeedback(ids, value);
+  }
+
+  function frameOfItem(it) { return state.board.frames.find((f) => itemInsideFrame(it, f)) || null; }
+
+  async function resetFeedback({ mode = "all", itemIds = null, frameId = null, scopeLabel = "Tüm pano" } = {}) {
+    const marks = mode === "approve" ? ["approve"] : mode === "reject" ? ["reject"] : ["approve", "reject", "star"];
+    let pool = state.board.items;
+    if (itemIds) { const set = new Set(itemIds); pool = pool.filter((x) => set.has(x.id)); }
+    if (frameId) pool = pool.filter((x) => { const f = frameOfItem(x); return f && f.id === frameId; });
+    const targets = pool.filter((x) => marks.includes(fbOf(x)));
+    if (!targets.length) { toast("Sıfırlanacak işaret yok", "info", 1500); return; }
+    const ok = await showConfirm({
+      title: "Beğenileri sıfırla",
+      message: `${scopeLabel}: ${targets.length} görselin Beğen/Beğenme işareti kaldırılacak. Hepsi işaretsiz olur ve yeniden seçebilirsin. (Ctrl+Z ile geri alınır.)`,
+      okText: "Sıfırla",
+      danger: false,
+    });
+    if (!ok) return;
+    for (const x of targets) delete x.feedback;
+    renderItems();
+    renderFeedbackBar();
+    scheduleSave(`Beğeniler sıfırlandı (${targets.length} görsel)`, true);
+    toast(`Sıfırlandı: ${targets.length} görsel işaretsiz`, "success", 1800);
+  }
+
+  function renderFbResetPopover() {
+    const pop = el.fbResetPopover;
+    pop.innerHTML = "";
+    const head = document.createElement("div");
+    head.className = "popover-head";
+    head.innerHTML = `<span class="popover-label">Beğenileri sıfırla</span>`;
+    pop.appendChild(head);
+    const marked = (list) => list.filter((x) => fbOf(x)).length;
+    const add = (html, count, fn) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "popover-item";
+      b.disabled = !count;
+      b.innerHTML = `${html}<span class="item-count">${count}</span>`;
+      b.onclick = () => { closeTopPopovers(); fn(); };
+      pop.appendChild(b);
+    };
+    const selIds = [...state.selectedItemIds];
+    add("<span>Seçili görseller</span>", marked(state.board.items.filter((x) => state.selectedItemIds.has(x.id))),
+      () => resetFeedback({ itemIds: selIds, scopeLabel: "Seçili görseller" }));
+    for (const f of state.board.frames) {
+      const n = marked(state.board.items.filter((x) => { const fr = frameOfItem(x); return fr && fr.id === f.id; }));
+      if (!n) continue;
+      add(`<span class="ctx-sub-dot" style="background:${f.color || "#4ea8de"}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${escapeHtml(f.title)}</span>`, n,
+        () => resetFeedback({ frameId: f.id, scopeLabel: `Çerçeve “${f.title}”` }));
+    }
+    const sep = document.createElement("div");
+    sep.className = "popover-sep";
+    pop.appendChild(sep);
+    add("<span>Tüm pano</span>", marked(state.board.items), () => resetFeedback({ scopeLabel: "Tüm pano" }));
+  }
+  if (el.btnFbReset) {
+    el.btnFbReset.onclick = (e) => {
+      e.stopPropagation();
+      const open = el.fbResetPopover.classList.contains("hidden");
+      closeTopPopovers();
+      if (open) { renderFbResetPopover(); el.fbResetPopover.classList.remove("hidden"); }
+    };
   }
 
   function renderNotes() {
@@ -1405,8 +1653,12 @@
       card.draggable = true;
       card.dataset.assetId = a.id;
       // Minimal borderless hairline checkmark when already on board (#6)
+      const mediaTag = a.kind === "video"
+        ? `<div class="asset-media-tag" title="Video">▶${a.duration ? ` ${Math.floor(a.duration / 60)}:${String(Math.round(a.duration % 60)).padStart(2, "0")}` : ""}</div>`
+        : a.animated ? `<div class="asset-media-tag" title="Hareketli görsel">GIF</div>` : "";
       card.innerHTML = `
         <img src="${a.thumb_url || a.url}" loading="lazy" alt="${escapeHtml(a.title)}" />
+        ${mediaTag}
         ${onBoard ? `<div class="asset-onboard-badge" title="Panoda mevcut">${ICO.check}</div>` : ""}
         <div class="asset-card-overlay">
           <div class="asset-card-btns">
@@ -1421,6 +1673,27 @@
       // event, so :hover stayed stuck on the dragged card (buttons/title visible) until hovered again.
       card.addEventListener("pointermove", () => card.classList.add("hov"));
       card.addEventListener("pointerleave", () => card.classList.remove("hov"));
+      // Moving pictures play while the pointer is over them (the grid itself keeps the cheap still thumbnail).
+      if (a.animated || a.kind === "video") {
+        const thumbImg = card.querySelector("img");
+        card.addEventListener("pointerenter", () => {
+          if (a.kind === "video") {
+            if (card.querySelector("video")) return;
+            const v = document.createElement("video");
+            v.className = "asset-hover-video";
+            v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.src = a.url;
+            card.insertBefore(v, thumbImg.nextSibling);
+            v.play().catch(() => {});
+          } else if (thumbImg.getAttribute("src") !== a.url) {
+            thumbImg.src = a.url;
+          }
+        });
+        card.addEventListener("pointerleave", () => {
+          const v = card.querySelector("video");
+          if (v) { v.pause(); v.remove(); }
+          if (a.kind !== "video" && a.thumb_url) thumbImg.src = a.thumb_url;
+        });
+      }
       card.addEventListener("dragstart", (ev) => {
         card.classList.remove("hov");
         requestAnimationFrame(() => { if (state.draggingAssetPreview) document.body.classList.add("asset-dragging"); });
@@ -1527,13 +1800,22 @@
       s.className = "ctx-sep";
       menu.appendChild(s);
     };
-    const addBtn = (ico, label, fn, { active = false, danger = false } = {}) => {
+    const addBtn = (ico, label, fn, { active = false, danger = false, hint = "", cls = "" } = {}) => {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `ctx-btn ${active ? "active" : ""} ${danger ? "danger" : ""}`;
-      b.innerHTML = `${ico}<span>${escapeHtml(label)}</span>`;
+      b.className = `ctx-btn ${active ? "active" : ""} ${danger ? "danger" : ""} ${cls}`;
+      b.innerHTML = `${ico}<span>${escapeHtml(label)}</span>${hint ? `<kbd class="ctx-hint">${hint}</kbd>` : ""}`;
       b.onclick = () => { hideContextMenu(); fn(); };
       menu.appendChild(b);
+    };
+
+    // Like / dislike / clear for one or many images (same three actions as the L / D / U keys)
+    const addFeedbackButtons = (ids) => {
+      const its = state.board.items.filter((k) => ids.includes(k.id));
+      const all = (v) => its.length > 0 && its.every((k) => fbOf(k) === v);
+      addBtn(ICO.like, "Beğen", () => setFeedback(ids, "approve"), { active: all("approve"), hint: "L", cls: "ctx-like" });
+      addBtn(ICO.dislike, "Beğenme", () => setFeedback(ids, "reject"), { active: all("reject"), hint: "D", cls: "ctx-dislike" });
+      addBtn(ICO.unmark, "Temizle", () => setFeedback(ids, ""), { hint: "U" });
     };
 
     // Sideways flyout submenu with hover bridge + grace timer so moving mouse sideways never drops it (#2)
@@ -1614,6 +1896,8 @@
       // A1) Multi-select Images
       if (state.selectedItemIds.size > 1) {
         addHead(`${state.selectedItemIds.size} Görsel Seçili`);
+        addFeedbackButtons(Array.from(state.selectedItemIds));
+        addSep();
         addMoveSubmenu(Array.from(state.selectedItemIds));
         addBtn(ICO.grid, "Diz (Boyutları Koru)", () => packSelectedItems());
         addSep();
@@ -1632,6 +1916,8 @@
       const asset = it && state.assetsById[it.asset_id];
       if (!it || !asset) return;
 
+      addFeedbackButtons([it.id]);
+      addSep();
       addMoveSubmenu([it.id]);
       addBtn(it.is_primary ? ICO.starFill : ICO.star, it.is_primary ? "Ana Referansı Kaldır" : "Ana Referans Yap", () => {
         it.is_primary = !it.is_primary; renderItems(); renderBoardStats(); scheduleSave("Ana referans güncellendi");
@@ -1744,6 +2030,8 @@
       addBtn(ICO.grid, "İçindekileri Diz", () => packFrame(f.id));
       addBtn(ICO.png, "PNG İndir", () => exportPng(f.id));
       addBtn(ICO.fit, "Çerçeveye Odaklan", () => focusFrame(f.id));
+      const markedHere = state.board.items.filter((k) => { const fr = frameOfItem(k); return fr && fr.id === f.id && fbOf(k); }).length;
+      if (markedHere) addBtn(ICO.reset, `Beğenileri Sıfırla (${markedHere})`, () => resetFeedback({ frameId: f.id, scopeLabel: `Çerçeve “${f.title}”` }));
       addSep();
       addBtn(ICO.trash, "Çerçeveyi Sil", () => confirmDeleteSelected(), { danger: true });
       placeContextMenu(x, y);
@@ -2842,6 +3130,7 @@
       state.selectedFrameId = null;
       state.selectedNoteId = null;
       for (const it of state.board.items) {
+        if (!itemMatchesFbFilter(it)) continue; // hidden by the like/dislike filter
         if (it.x + it.w >= w1.x && it.x <= w2.x && it.y + it.h >= w1.y && it.y <= w2.y) {
           state.selectedItemIds.add(it.id);
         }
@@ -3363,13 +3652,13 @@
       const f = entry && entry.file ? entry.file : entry;
       if (!f || !f.name) continue;
       const col = (entry && entry.collection) || (f.webkitRelativePath ? f.webkitRelativePath.split("/")[0] : "");
-      if ((f.type && f.type.startsWith("image/")) || /\.(png|jpe?g|webp|gif)$/i.test(f.name)) {
+      if ((f.type && (f.type.startsWith("image/") || /^video\/(mp4|webm|quicktime)$/.test(f.type))) || /\.(png|jpe?g|webp|gif|mp4|m4v|mov|webm)$/i.test(f.name)) {
         fd.append("files", f, f.name);
         cols.push(col || "");
         count++;
       }
     }
-    if (!count) { toast("Yalnızca görsel dosyaları yüklenebilir.", "error"); return; }
+    if (!count) { toast("Yalnızca görsel (png, jpg, webp, gif) ya da kısa video (mp4, webm) dosyaları yüklenebilir.", "error"); return; }
     if (cols.some(Boolean)) fd.append("collections_json", JSON.stringify(cols));
     toast(`${count} görsel yükleniyor…`, "info", 1600);
     try {
@@ -3529,8 +3818,26 @@
     const item = entry.itemId ? state.board.items.find((x) => x.id === entry.itemId) : null;
 
     el.lbTitle.textContent = `${asset.title} (${state.lightboxIdx + 1}/${state.lightboxList.length})`;
-    el.lbImage.src = asset.url;
-    el.lbMeta.textContent = `${asset.width}×${asset.height}px`;
+    if (asset.kind === "video") {
+      el.lbImage.classList.add("hidden");
+      el.lbVideo.classList.remove("hidden");
+      if (el.lbVideo.getAttribute("src") !== asset.url) {
+        el.lbVideo.src = asset.url;
+        el.lbVideo.muted = true;
+        el.lbVideo.play().catch(() => {});
+      }
+    } else {
+      stopLightboxVideo();
+      el.lbImage.classList.remove("hidden");
+      el.lbImage.src = asset.url;
+    }
+    const dur = asset.kind === "video" && asset.duration ? ` · ${Math.floor(asset.duration / 60)}:${String(Math.round(asset.duration % 60)).padStart(2, "0")}` : "";
+    el.lbMeta.textContent = `${asset.width}×${asset.height}px${dur}`;
+
+    const fbNow = item ? fbOf(item) : "";
+    el.lbLikeBtn.style.display = el.lbDislikeBtn.style.display = item ? "" : "none";
+    el.lbLikeBtn.classList.toggle("on", fbNow === "approve");
+    el.lbDislikeBtn.classList.toggle("on", fbNow === "reject");
 
     if (asset.source_url) {
       el.lbSourceLink.href = asset.source_url;
@@ -3563,8 +3870,28 @@
     state.lightboxIdx = (state.lightboxIdx + 1) % state.lightboxList.length;
     renderLightbox();
   };
-  el.lbCloseBtn.onclick = () => el.lightboxModal.classList.add("hidden");
-  el.lightboxModal.addEventListener("click", (e) => { if (e.target === el.lightboxModal) el.lightboxModal.classList.add("hidden"); });
+  function stopLightboxVideo() {
+    if (!el.lbVideo) return;
+    el.lbVideo.pause();
+    el.lbVideo.classList.add("hidden");
+    if (el.lbVideo.getAttribute("src")) { el.lbVideo.removeAttribute("src"); el.lbVideo.load(); }
+  }
+  function closeLightbox() {
+    stopLightboxVideo();
+    el.lightboxModal.classList.add("hidden");
+  }
+  // toggle = true: clicking the active mark again clears it (buttons); keys always set exactly what they say.
+  function lightboxSetFeedback(value, toggle) {
+    const entry = state.lightboxList[state.lightboxIdx];
+    const item = entry && entry.itemId && state.board.items.find((x) => x.id === entry.itemId);
+    if (!item) return;
+    setFeedback([item.id], toggle && fbOf(item) === value ? "" : value);
+    renderLightbox();
+  }
+  el.lbLikeBtn.onclick = () => lightboxSetFeedback("approve", true);
+  el.lbDislikeBtn.onclick = () => lightboxSetFeedback("reject", true);
+  el.lbCloseBtn.onclick = () => closeLightbox();
+  el.lightboxModal.addEventListener("click", (e) => { if (e.target === el.lightboxModal) closeLightbox(); });
   el.lbPrimaryBtn.onclick = () => {
     const entry = state.lightboxList[state.lightboxIdx];
     const item = entry && entry.itemId && state.board.items.find((x) => x.id === entry.itemId);
@@ -4346,9 +4673,13 @@
     const inText = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || !!(activeEl && activeEl.isContentEditable);
 
     if (!el.lightboxModal.classList.contains("hidden")) {
-      if (e.key === "Escape") el.lightboxModal.classList.add("hidden");
+      if (e.key === "Escape") closeLightbox();
       else if (!inText && e.key === "ArrowLeft") el.lbPrevBtn.click();
       else if (!inText && e.key === "ArrowRight") el.lbNextBtn.click();
+      else if (!inText && !e.ctrlKey && !e.metaKey && !e.altKey && ["l", "d", "u"].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+        lightboxSetFeedback({ l: "approve", d: "reject", u: "" }[e.key.toLowerCase()], false);
+      }
       return;
     }
 
@@ -4385,7 +4716,7 @@
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      state.selectedItemIds = new Set(state.board.items.map((x) => x.id));
+      state.selectedItemIds = new Set(state.board.items.filter(itemMatchesFbFilter).map((x) => x.id));
       state.selectedNoteIds = new Set(state.board.notes.map((x) => x.id));
       state.selectedFrameIds = new Set(state.board.frames.map((x) => x.id));
       state.selectedFrameId = null;
@@ -4417,6 +4748,15 @@
     } else if (e.key === "0") {
       state.board.viewport.zoom = 1;
       applyViewportTransform();
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "l") {
+      e.preventDefault();
+      setFeedbackOnSelection("approve");
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "d") {
+      e.preventDefault();
+      setFeedbackOnSelection("reject");
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "u") {
+      e.preventDefault();
+      setFeedbackOnSelection("");
     } else if (e.key === "Tab") {
       e.preventDefault();
       setDrawerCollapsed(!el.leftDrawerWrap.classList.contains("collapsed"));

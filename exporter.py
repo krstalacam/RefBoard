@@ -600,6 +600,91 @@ def render_contact_sheet(
     return out.getvalue()
 
 
+_FB_COLORS = {"approve": (22, 163, 74), "reject": (220, 38, 38), "star": (234, 179, 8)}
+_FB_WORDS = {"approve": "beğenildi", "reject": "beğenilmedi", "star": "yıldızlı", "": "işaretsiz"}
+
+
+def _draw_fb_mark(draw: ImageDraw.ImageDraw, x: int, y: int, size: int, fb: str) -> None:
+    """Badge with a tick / cross / star drawn from lines (no dependency on font glyphs)."""
+    col = _FB_COLORS.get(fb)
+    if not col:
+        return
+    draw.rounded_rectangle([x, y, x + size, y + size], radius=max(4, size // 4), fill=col + (235,))
+    p = size / 100.0
+    lw = max(2, int(size * 0.11))
+    if fb == "approve":
+        draw.line([(x + 24 * p, y + 54 * p), (x + 43 * p, y + 72 * p), (x + 77 * p, y + 30 * p)], fill=(255, 255, 255), width=lw, joint="curve")
+    elif fb == "reject":
+        draw.line([(x + 28 * p, y + 28 * p), (x + 72 * p, y + 72 * p)], fill=(255, 255, 255), width=lw)
+        draw.line([(x + 72 * p, y + 28 * p), (x + 28 * p, y + 72 * p)], fill=(255, 255, 255), width=lw)
+    else:
+        cx, cy, r1, r2 = x + 50 * p, y + 53 * p, 30 * p, 13 * p
+        pts = []
+        for k in range(10):
+            ang = -math.pi / 2 + k * math.pi / 5
+            r = r1 if k % 2 == 0 else r2
+            pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+        draw.polygon(pts, fill=(24, 24, 24))
+
+
+def render_item_sheet(
+    entries: list[dict],
+    assets_dir: Path,
+    cell: int = 240,
+    cols: int = 5,
+    title: str = "",
+) -> bytes:
+    """Contact sheet of board ITEMS (not library assets). Each entry:
+    {asset, item_id, frame_title, feedback, note}. Under every picture: item id, mark and frame name."""
+    gap, lab_h = 8, 56
+    head_h = 30 if title else 0
+    cols = max(1, min(cols, len(entries) or 1))
+    rows = max(1, -(-len(entries) // cols))
+    W = cols * (cell + gap) + gap
+    H = head_h + rows * (cell + lab_h + gap) + gap
+    sheet = Image.new("RGB", (max(240, W), max(120, H)), (12, 13, 18))
+    draw = ImageDraw.Draw(sheet)
+    font = _load_font(12, bold=True)
+    small = _load_font(11, bold=False)
+    if title:
+        draw.rounded_rectangle([gap, gap // 2, W - gap, head_h - 2], radius=6, fill=(28, 32, 46))
+        draw.text((gap + 10, gap // 2 + 4), title, fill=(226, 232, 240), font=_load_font(14, bold=True))
+    for i, e in enumerate(entries):
+        x = gap + (i % cols) * (cell + gap)
+        y = head_h + gap + (i // cols) * (cell + lab_h + gap)
+        a, fb = e["asset"], (e.get("feedback") or "")
+        try:
+            im = _open_scaled(a, assets_dir, cell, cell)
+            if im is not None:
+                im = im.convert("RGB")
+                im.thumbnail((cell, cell), Image.Resampling.LANCZOS)
+                if fb == "reject":
+                    im = Image.blend(im, Image.new("RGB", im.size, (12, 13, 18)), 0.45)
+                sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
+        except Exception:
+            pass
+        if a.get("kind") == "video":
+            draw.rounded_rectangle([x + 4, y + 4, x + 52, y + 22], radius=4, fill=(10, 11, 15))
+            draw.text((x + 9, y + 6), "VİDEO", fill=(147, 197, 253), font=small)
+        elif a.get("animated"):
+            draw.rounded_rectangle([x + 4, y + 4, x + 40, y + 22], radius=4, fill=(10, 11, 15))
+            draw.text((x + 9, y + 6), "GIF", fill=(147, 197, 253), font=small)
+        _draw_fb_mark(draw, x + cell - 30, y + 4, 26, fb)
+        draw.rectangle([x, y + cell, x + cell, y + cell + lab_h], fill=(24, 26, 36))
+        word = _FB_WORDS.get(fb, "")
+        ww = int(draw.textlength(word, font=small))
+        draw.text((x + cell - ww - 5, y + cell + 4), word, fill=_FB_COLORS.get(fb, (148, 163, 184)), font=small)
+        draw.text((x + 4, y + cell + 3), _fit_line(draw, e["item_id"], font, max(20, cell - ww - 16)), fill=(235, 238, 245), font=font)
+        draw.text((x + 4, y + cell + 20), _fit_line(draw, e.get("frame_title") or "çerçeve dışı", small, cell - 8),
+                  fill=(140, 200, 255), font=small)
+        note = (e.get("note") or a.get("title") or "").strip()
+        if note:
+            draw.text((x + 4, y + cell + 36), _fit_line(draw, note, small, cell - 8), fill=(148, 163, 184), font=small)
+    out = io.BytesIO()
+    sheet.save(out, format="PNG", compress_level=6)
+    return out.getvalue()
+
+
 def render_sectioned_contact_sheet(
     sections: list[tuple[str, list[dict]]],
     assets_dir: Path,
@@ -932,6 +1017,11 @@ def export_frame_brief(
             md.append(f"- {(n.get('text') or '').strip()}")
         md.append("")
 
+    n_like = sum(1 for it in f_items if it.get("feedback") == "approve")
+    n_dis = sum(1 for it in f_items if it.get("feedback") == "reject")
+    if n_like or n_dis:
+        md.append(f"**Kullanıcı geri bildirimi:** {n_like} beğenildi, {n_dis} beğenilmedi, "
+                  f"{len(f_items) - n_like - n_dis} işaretsiz. Beğenilenleri esas al, beğenilmeyenlerden kaçın.\n")
     md.append("## Referans Görseller")
     files_copied = []
     for j, it in enumerate(f_items, start=1):
@@ -953,7 +1043,7 @@ def export_frame_brief(
         if it.get("flip_x"):
             flags.append("yatay çevrik")
         if it.get("feedback"):
-            flags.append(f"geri bildirim={it['feedback']}")
+            flags.append({"approve": "BEĞENİLDİ", "reject": "BEĞENİLMEDİ", "star": "yıldızlı"}.get(it["feedback"], it["feedback"]))
         flag_str = f" [{', '.join(flags)}]" if flags else ""
         note = (it.get("note") or asset.get("title") or "").strip()
         md.append(f"- **{dst_name}**{flag_str} (`{asset['width']}x{asset['height']}`): {note or 'Not yok'}")
