@@ -153,6 +153,7 @@
     assetGrid: $("assetGrid"),
 
     viewport: $("canvasViewport"),
+    grid: $("canvasGrid"),
     world: $("canvasWorld"),
     framesLayer: $("framesLayer"),
     arrowsLayer: $("arrowsLayer"),
@@ -816,10 +817,14 @@
   }
 
   // Health & External AI-edit live sync polling (boards, projects & assets update without refresh)
+  let boardPoll = false;
   setInterval(async () => {
-    if (!state.activeProjectId) return;
+    if (!state.activeProjectId || boardPoll || canvasMoving || dragOp) return;
+    boardPoll = true;
+    const project = state.activeProjectId;
     try {
-      const res = await api(`/api/projects/${state.activeProjectId}/board/rev`);
+      const res = await api(`/api/projects/${project}/board/rev`);
+      if (state.activeProjectId !== project || canvasMoving || dragOp) return;
       showAgentBanner(res.agent);
       if (res.assets_rev != null && state.assetsRev != null && res.assets_rev !== state.assetsRev) {
         await loadAssets();
@@ -837,7 +842,7 @@
           return;
         }
       }
-      const busy = () => state.saving || state.editingNoteId || dragOp;
+      const busy = () => state.activeProjectId !== project || state.saving || state.editingNoteId || dragOp || canvasMoving;
       if (!busy() && res.rev != null && state.boardRev != null && res.rev !== state.boardRev) {
         if (state.isDirty) {
           await saveBoardNow();
@@ -847,6 +852,8 @@
       }
     } catch (_) {
       // api() already flips setOnline(false) & shows offlineBanner!
+    } finally {
+      boardPoll = false;
     }
   }, 1500);
 
@@ -938,7 +945,18 @@
   }
 
   function takeAssets(list) {
-    for (const a of list || []) state.assetsById[a.id] = a;
+    for (const a of list || []) {
+      const prev = state.assetsById[a.id];
+      if (prev?.poster && !a.poster && a.kind === "video") {
+        a.poster = true;
+        a.thumb_url = prev.thumb_url;
+      }
+      // Covers made by older versions may still have a cached placeholder at this URL.
+      if (a.kind === "video" && a.poster && a.thumb_url && !a.thumb_url.includes("?")) a.thumb_url += "?poster=1";
+      state.assetsById[a.id] = a;
+      if (a.kind === "video" && !a.poster && !posterAttempts.has(a.id)) posterQueue.add(a.id);
+    }
+    scheduleVideoPosters();
   }
 
   // Reload what the library already shows (after an import, delete, poster…), keeping the scroll position.
@@ -971,7 +989,6 @@
     renderAssetGrid();
     if (keepScroll) el.assetGrid.scrollTop = st;
     renderBoardStats();
-    ensureVideoPosters();
   }
 
   // Filter / search changed: start again from the first page.
@@ -1004,7 +1021,6 @@
       state.assets = state.assets.concat(fresh);
       takeAssets(fresh);
       renderAssetGrid({ append: fresh });
-      ensureVideoPosters();
     } catch (_) { /* retried on the next scroll */ }
     finally { if (moreAssetsSeq === seq) moreAssetsSeq = -1; }
   }
@@ -1024,13 +1040,16 @@
 
   // Videos get a placeholder thumbnail on import (no video decoder on the server). The app grabs a real
   // frame once and sends it back, so contact sheets / exports / agents see the clip, not a placeholder.
-  const posterTried = new Set();
+  const posterQueue = new Set();
+  const posterAttempts = new Map();
   let posterBusy = false;
+  let posterTimer = null;
   function captureVideoFrame(url) {
     return new Promise((resolve) => {
       const v = document.createElement("video");
-      v.muted = true; v.preload = "auto"; v.playsInline = true;
+      v.muted = true; v.preload = "metadata"; v.playsInline = true;
       let done = false;
+      let capturing = false;
       const finish = (blob) => {
         if (done) return;
         done = true;
@@ -1040,10 +1059,9 @@
       };
       const timer = setTimeout(() => finish(null), 15000);
       v.addEventListener("error", () => finish(null));
-      v.addEventListener("loadedmetadata", () => {
-        try { v.currentTime = Math.min(1, Math.max(0.05, (v.duration || 1) / 3)); } catch (_) { finish(null); }
-      });
-      v.addEventListener("seeked", () => {
+      const draw = () => {
+        if (done || capturing || v.seeking || v.readyState < 2 || !v.videoWidth || !v.videoHeight) return;
+        capturing = true;
         const k = Math.min(1, 520 / Math.max(v.videoWidth || 1, v.videoHeight || 1));
         const c = document.createElement("canvas");
         c.width = Math.max(1, Math.round((v.videoWidth || 1) * k));
@@ -1052,27 +1070,57 @@
           c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
           c.toBlob((b) => finish(b), "image/webp", 0.84);
         } catch (_) { finish(null); }
+      };
+      v.addEventListener("loadedmetadata", () => {
+        if (Number.isFinite(v.duration) && v.duration > 0.05) {
+          try { v.currentTime = Math.min(1, v.duration / 3); } catch (_) { /* loadeddata can still capture the first frame */ }
+        }
       }, { once: true });
+      v.addEventListener("loadeddata", draw);
+      v.addEventListener("seeked", draw);
       v.src = url;
     });
   }
-  async function ensureVideoPosters() {
-    if (posterBusy) return;
-    const todo = Object.values(state.assetsById).filter((a) => a.kind === "video" && !a.poster && !posterTried.has(a.id));
-    if (!todo.length) return;
+  function scheduleVideoPosters() {
+    if (posterBusy || posterTimer || !posterQueue.size || document.hidden || canvasMoving || lightboxOpen()) return;
+    posterTimer = setTimeout(async () => {
+      posterTimer = null;
+      if (document.hidden || canvasMoving || lightboxOpen()) return;
+      await makeVideoPoster();
+    }, 180);
+  }
+  async function makeVideoPoster() {
+    const id = posterQueue.values().next().value;
+    posterQueue.delete(id);
+    const a = state.assetsById[id];
+    if (!a || a.poster) { scheduleVideoPosters(); return; }
+    const attempt = (posterAttempts.get(id) || 0) + 1;
+    posterAttempts.set(id, attempt);
     posterBusy = true;
     try {
-      for (const a of todo) {
-        posterTried.add(a.id);
-        try {
-          const blob = await captureVideoFrame(a.url);
-          if (!blob) continue;
-          const fd = new FormData();
-          fd.append("file", blob, "poster.webp");
-          await api(`/api/assets/${a.id}/poster`, { method: "POST", body: fd });
-        } catch (_) { /* keep the placeholder */ }
+      const blob = await captureVideoFrame(a.url);
+      if (!blob) throw new Error("Video kapağı okunamadı");
+      const fd = new FormData();
+      fd.append("file", blob, "poster.webp");
+      const res = await api(`/api/assets/${id}/poster`, { method: "POST", body: fd });
+      if (res.asset) {
+        const updated = res.asset;
+        state.assetsById[id] = updated;
+        const i = state.assets.findIndex((asset) => asset.id === id);
+        if (i >= 0) state.assets[i] = updated;
+        const card = el.assetGrid.querySelector(`[data-asset-id="${CSS.escape(id)}"] img`);
+        if (card) card.src = updated.thumb_url;
+        for (const video of el.itemsLayer.querySelectorAll("video")) {
+          if (video.dataset.videoUrl === updated.url) video.poster = updated.thumb_url;
+        }
+        if (res.assets_rev === state.assetsRev + 1) state.assetsRev = res.assets_rev;
       }
-    } finally { posterBusy = false; }
+    } catch (_) {
+      if (attempt < 3) setTimeout(() => { posterQueue.add(id); scheduleVideoPosters(); }, attempt * 1500);
+    } finally {
+      posterBusy = false;
+      scheduleVideoPosters();
+    }
   }
 
   async function loadProjects(selectId = null) {
@@ -1124,12 +1172,13 @@
   }
 
   async function loadBoard(projectId, preserveViewport = false, opts = {}) {
-    const oldVp = preserveViewport ? { ...state.board.viewport } : null;
     const res = await api(`/api/projects/${projectId}/board`);
     // The user started dragging/editing while we were fetching: keep their state.
     if (opts.skipIf && opts.skipIf()) return false;
     // An agent may have placed images imported after our last library load.
     try { await ensureAssets((res.board.items || []).map((it) => it.asset_id)); } catch (_) { /* rendered once the library loads */ }
+    if (opts.skipIf && opts.skipIf()) return false;
+    const oldVp = preserveViewport ? { ...state.board.viewport } : null;
     if (state.lastOpenedSent !== projectId) {
       state.lastOpenedSent = projectId;
       api("/api/ui-state", {
@@ -1176,14 +1225,12 @@
 
   // Swap an <img> to the original only once that file is downloaded AND decoded, so the
   // picture never blanks out in between (setting src directly shows nothing while loading).
-  const decodedOriginals = new Set();
   function upgradeImg(img, url) {
     if (img.getAttribute("src") === url || img.dataset.pendingSrc === url) return;
     img.dataset.pendingSrc = url;
     const pre = new Image();
     pre.src = url;
-    pre.decode().then(() => {
-      decodedOriginals.add(url);
+    return pre.decode().then(() => {
       if (img.dataset.pendingSrc === url) img.src = url;
     }, () => { /* original failed to load: keep the thumbnail */ }).finally(() => {
       if (img.dataset.pendingSrc === url) delete img.dataset.pendingSrc;
@@ -1192,39 +1239,71 @@
 
   // After zooming in, swap visible thumbnails for originals (never downgrades: no flicker).
   let srcUpgradeTimer = null;
+  let srcUpgradeGeneration = 0;
   function scheduleSrcUpgrade() {
+    const generation = ++srcUpgradeGeneration;
     clearTimeout(srcUpgradeTimer);
-    srcUpgradeTimer = setTimeout(() => {
-      const vw = el.viewport.getBoundingClientRect();
+    srcUpgradeTimer = setTimeout(async () => {
+      if (canvasMoving || lightboxOpen()) return;
+      const vp = state.board.viewport;
+      const width = el.viewport.clientWidth, height = el.viewport.clientHeight;
+      const byId = new Map(state.board.items.map((item) => [item.id, item]));
+      const visibleImages = [];
       for (const dom of el.itemsLayer.querySelectorAll(".canvas-item")) {
-        const it = state.board.items.find((x) => x.id === dom.dataset.itemId);
+        const it = byId.get(dom.dataset.itemId);
         const asset = it && state.assetsById[it.asset_id];
-        const video = dom.querySelector("video");
-        if (video) { syncVideoPlayback(video); continue; }
         const img = dom.querySelector("img");
         if (!asset || asset.animated || !img || img.getAttribute("src") === asset.url) continue;
-        const r = dom.getBoundingClientRect();
-        const visible = r.right > vw.left && r.left < vw.right && r.bottom > vw.top && r.top < vw.bottom;
-        if (visible && pickItemSrc(it, asset) === asset.url) upgradeImg(img, asset.url);
+        const visible = vp.x + (it.x + it.w) * vp.zoom > 0 && vp.x + it.x * vp.zoom < width
+          && vp.y + (it.y + it.h) * vp.zoom > 0 && vp.y + it.y * vp.zoom < height;
+        if (visible && pickItemSrc(it, asset) === asset.url) visibleImages.push({ img, url: asset.url });
+      }
+      for (let i = 0; i < visibleImages.length; i += 3) {
+        if (generation !== srcUpgradeGeneration || canvasMoving || lightboxOpen()) return;
+        await Promise.all(visibleImages.slice(i, i + 3).map(({ img, url }) => img.isConnected && upgradeImg(img, url)));
       }
     }, 180);
   }
 
-  function applyViewportTransform() {
-    const vp = state.board.viewport;
-    el.world.style.transform = `translate(${Math.round(vp.x)}px, ${Math.round(vp.y)}px) scale(${vp.zoom})`;
+  let canvasMoving = false, canvasIdleTimer = null, viewportFrame = 0;
+  let displayedZoom = null;
+  function noteCanvasMotion() {
+    if (!canvasMoving) {
+      canvasMoving = true;
+      syncBoardMedia();
+    }
+    clearTimeout(canvasIdleTimer);
+    canvasIdleTimer = setTimeout(endCanvasMotion, 160);
+  }
+  function endCanvasMotion() {
+    canvasMoving = false;
+    syncBoardMedia();
     scheduleSrcUpgrade();
     if (state.board.items.length > CULL_MIN) scheduleCull();
-    // Keep frame border thickness (~1.8px) AND corner radius (~14px) visually consistent at every zoom (#1 & #6)
+    scheduleVideoPosters();
+  }
+  function queueViewportTransform() {
+    if (!viewportFrame) viewportFrame = requestAnimationFrame(() => {
+      viewportFrame = 0;
+      applyViewportTransform();
+    });
+  }
+  function applyViewportTransform() {
+    const vp = state.board.viewport;
+    el.world.style.transform = `translate3d(${Math.round(vp.x)}px, ${Math.round(vp.y)}px, 0) scale(${vp.zoom})`;
+    scheduleSrcUpgrade();
+    if (state.board.items.length > CULL_MIN) scheduleCull();
+    const gridSize = Math.max(12, 28 * vp.zoom);
+    el.grid.style.transform = `translate3d(${vp.x % gridSize}px, ${vp.y % gridSize}px, 0)`;
+    if (displayedZoom === vp.zoom) return;
+    displayedZoom = vp.zoom;
+    // Frame outlines and feedback rings keep a nearly constant thickness on screen.
     el.world.style.setProperty("--frame-bw", `${Math.max(2, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`);
     el.world.style.setProperty("--frame-br", `${Math.max(18, Math.min(72, +(14 / vp.zoom).toFixed(1)))}px`);
-    // Like/dislike badge keeps ~24 screen px at every zoom (world px = screen px / zoom).
-    el.world.style.setProperty("--fb-size", `${Math.max(8, Math.min(120, +(24 / vp.zoom).toFixed(1)))}px`);
     el.world.style.setProperty("--fb-ring", `${Math.max(2, Math.min(16, +(2.5 / vp.zoom).toFixed(1)))}px`);
     el.zoomLabel.textContent = `${Math.round(vp.zoom * 100)}%`;
-    const gridSize = Math.max(12, 28 * vp.zoom);
-    el.viewport.style.backgroundSize = `${gridSize}px ${gridSize}px`;
-    el.viewport.style.backgroundPosition = `${vp.x % gridSize}px ${vp.y % gridSize}px`;
+    el.grid.style.backgroundSize = `${gridSize}px ${gridSize}px`;
+    if (!canvasMoving) syncBoardMedia();
   }
 
   function applyGrayscaleAll() {
@@ -1427,36 +1506,39 @@
 
   const CULL_MIN = 300;
   let mediaIO = null;
+  const boardMedia = new Set();
   function getMediaIO() {
     if (!mediaIO) mediaIO = new IntersectionObserver(onMediaVisibility, { root: el.viewport, rootMargin: "250px" });
     return mediaIO;
   }
-  function syncVideoPlayback(video) {
-    // At fit-all zoom the clips are often tiny, even when technically on screen.
-    const width = parseFloat(video.parentElement.style.width) * state.board.viewport.zoom;
-    if (video.dataset.nearViewport === "yes" && width >= 88 && !document.hidden) {
-      if (!video.getAttribute("src")) video.src = video.dataset.videoUrl;
-      if (video.paused) video.play().catch(() => {});
-    } else video.pause();
+  function syncMedia(media) {
+    const width = parseFloat(media.parentElement.style.width) * state.board.viewport.zoom;
+    const play = media.dataset.nearViewport === "yes" && width >= 88 && !document.hidden && !canvasMoving && !lightboxOpen();
+    if (media.tagName === "VIDEO") {
+      if (play) {
+        if (!media.getAttribute("src")) media.src = media.dataset.videoUrl;
+        if (media.paused) media.play().catch(() => {});
+      } else if (!media.paused) media.pause();
+    } else if (play) upgradeImg(media, media.dataset.animUrl);
+    else if (media.dataset.still) {
+      delete media.dataset.pendingSrc;
+      if (media.getAttribute("src") !== media.dataset.still) media.src = media.dataset.still;
+    }
+  }
+  function syncBoardMedia() {
+    for (const media of boardMedia) if (media.isConnected) syncMedia(media);
   }
   function onMediaVisibility(entries) {
     for (const e of entries) {
       const m = e.target;
       if (!m.isConnected) { mediaIO.unobserve(m); continue; }
-      if (m.tagName === "VIDEO") {
-        m.dataset.nearViewport = e.isIntersecting ? "yes" : "no";
-        syncVideoPlayback(m);
-      } else if (m.dataset.animUrl) {
-        if (e.isIntersecting) upgradeImg(m, m.dataset.animUrl);
-        else if (m.dataset.still && m.getAttribute("src") !== m.dataset.still) { delete m.dataset.pendingSrc; m.src = m.dataset.still; }
-      }
+      m.dataset.nearViewport = e.isIntersecting ? "yes" : "no";
+      syncMedia(m);
     }
   }
   document.addEventListener("visibilitychange", () => {
-    if (!mediaIO) return;
-    for (const video of el.itemsLayer.querySelectorAll("video")) {
-      syncVideoPlayback(video);
-    }
+    syncBoardMedia();
+    scheduleVideoPosters();
   });
   let cullTimer = null;
   function scheduleCull() {
@@ -1513,7 +1595,6 @@
           img = document.createElement("video");
           img.muted = true; img.defaultMuted = true; img.loop = true;
           img.playsInline = true; img.preload = "none"; img.disablePictureInPicture = true; img.draggable = false;
-          if (asset.thumb_url) img.poster = asset.thumb_url;
           img.dataset.videoUrl = asset.url;
         } else {
           img = document.createElement("img");
@@ -1521,7 +1602,7 @@
           img.draggable = false;
           img.alt = asset.title || "";
           // A not-yet-loaded original starts as the (small, fast) thumbnail and upgrades in place.
-          img.src = want === asset.url && asset.thumb_url && (asset.animated || !decodedOriginals.has(asset.url)) ? asset.thumb_url : want;
+          img.src = asset.thumb_url || want;
         }
       }
       div.innerHTML = `
@@ -1535,17 +1616,21 @@
       if (isVideo || asset.animated) {
         // Moving pictures only run while on screen (an IntersectionObserver starts / stops them).
         if (!isVideo) { img.dataset.animUrl = asset.url; img.dataset.still = asset.thumb_url || ""; }
+        else if (asset.thumb_url && img.getAttribute("poster") !== asset.thumb_url) img.poster = asset.thumb_url;
+        boardMedia.add(img);
         getMediaIO().observe(img);
-      } else if (want === asset.url) upgradeImg(img, asset.url);
+      }
       if (prevMedia.get(it.id) === img) prevMedia.delete(it.id);
       items.appendChild(div);
     }
     el.itemsLayer.appendChild(items);
     for (const media of prevMedia.values()) {
       mediaIO?.unobserve(media);
+      boardMedia.delete(media);
       if (media.tagName === "VIDEO") media.pause();
       delete media.dataset.pendingSrc;
     }
+    scheduleSrcUpgrade();
   }
 
   // =========================================================================
@@ -2774,6 +2859,18 @@
 
   // --- CANVAS INTERACTION ---
   let dragOp = null;
+  let dragFrame = 0, dragEvent = null;
+
+  function dragNode(layer, key, id) {
+    return layer.querySelector(`[data-${key}-id="${CSS.escape(id)}"]`);
+  }
+
+  function positionCanvasNode(dom, box, resize = false) {
+    if (!dom) return;
+    dom.style.left = `${box.x}px`;
+    dom.style.top = `${box.y}px`;
+    if (resize) { dom.style.width = `${box.w}px`; dom.style.height = `${box.h}px`; }
+  }
 
   el.viewport.addEventListener("wheel", (e) => {
     e.preventDefault();
@@ -2786,7 +2883,8 @@
     vp.x = mx - ((mx - vp.x) / oldZoom) * newZoom;
     vp.y = my - ((my - vp.y) / oldZoom) * newZoom;
     vp.zoom = newZoom;
-    applyViewportTransform();
+    noteCanvasMotion();
+    queueViewportTransform();
   }, { passive: false });
 
   // Prevent native browser context menu everywhere (including sticky notes while editing! #1)
@@ -2879,14 +2977,14 @@
     if (irh) {
       const it = state.board.items.find((x) => x.id === irh.dataset.itemId);
       if (!it) return;
-      dragOp = { type: "resize-item", handle: irh.dataset.itemResize, item: it, startW: screenToWorld(e.clientX, e.clientY), orig: { x: it.x, y: it.y, w: it.w, h: it.h } };
+      dragOp = { type: "resize-item", handle: irh.dataset.itemResize, item: it, dom: irh.closest(".canvas-item"), startW: screenToWorld(e.clientX, e.clientY), orig: { x: it.x, y: it.y, w: it.w, h: it.h } };
       return;
     }
     const nrh = e.target.closest("[data-note-resize]");
     if (nrh) {
       const n = state.board.notes.find((x) => x.id === nrh.dataset.noteId);
       if (!n) return;
-      dragOp = { type: "resize-note", handle: nrh.dataset.noteResize, note: n, startW: screenToWorld(e.clientX, e.clientY), orig: { x: n.x, y: n.y, w: n.w, h: n.h } };
+      dragOp = { type: "resize-note", handle: nrh.dataset.noteResize, note: n, dom: nrh.closest(".canvas-note"), startW: screenToWorld(e.clientX, e.clientY), orig: { x: n.x, y: n.y, w: n.w, h: n.h } };
       return;
     }
     const frh = e.target.closest("[data-frame-resize]");
@@ -2895,14 +2993,15 @@
       if (!f) return;
       const childItems = state.board.items
         .filter((it) => itemInsideFrame(it, f))
-        .map((it) => ({ it, x: it.x, y: it.y, w: it.w, h: it.h }));
+        .map((it) => ({ it, dom: dragNode(el.itemsLayer, "item", it.id), x: it.x, y: it.y, w: it.w, h: it.h }));
       const childNotes = state.board.notes
         .filter((n) => itemInsideFrame(n, f))
-        .map((n) => ({ n, x: n.x, y: n.y, w: n.w, h: n.h }));
+        .map((n) => ({ n, dom: dragNode(el.notesLayer, "note", n.id), x: n.x, y: n.y, w: n.w, h: n.h }));
       dragOp = {
         type: "resize-frame",
         handle: frh.dataset.frameResize,
         frame: f,
+        dom: frh.closest(".canvas-frame"),
         startW: screenToWorld(e.clientX, e.clientY),
         orig: { x: f.x, y: f.y, w: f.w, h: f.h },
         childItems,
@@ -2926,13 +3025,15 @@
         for (const n of state.board.notes) if (itemInsideFrame(n, f)) noteIds.add(n.id);
       }
 
+      const frames = selFrames.map((f) => ({ box: f, dom: dragNode(el.framesLayer, "frame", f.id), x: f.x, y: f.y }));
+      const items = state.board.items.filter((it) => itemIds.has(it.id)).map((it) => ({ box: it, dom: dragNode(el.itemsLayer, "item", it.id), x: it.x, y: it.y }));
+      const notes = state.board.notes.filter((n) => noteIds.has(n.id)).map((n) => ({ box: n, dom: dragNode(el.notesLayer, "note", n.id), x: n.x, y: n.y }));
       return {
         type: "move-selection",
         startW: screenToWorld(clientX, clientY),
         moved: false,
-        frames: selFrames.map((f) => ({ f, x: f.x, y: f.y })),
-        items: state.board.items.filter((it) => itemIds.has(it.id)).map((it) => ({ it, x: it.x, y: it.y })),
-        notes: state.board.notes.filter((n) => noteIds.has(n.id)).map((n) => ({ n, x: n.x, y: n.y })),
+        nodes: [...frames, ...items, ...notes],
+        hasFrames: frames.length > 0,
       };
     }
 
@@ -3001,12 +3102,24 @@
 
   window.addEventListener("mousemove", (e) => {
     state.lastMouseClient = { x: e.clientX, y: e.clientY };
+    if (!dragOp && !drawerResizeOp) return;
+    dragEvent = e;
+    if (!dragFrame) dragFrame = requestAnimationFrame(flushDragMove);
+  });
+
+  function flushDragMove() {
+    if (dragFrame) cancelAnimationFrame(dragFrame);
+    dragFrame = 0;
+    const e = dragEvent;
+    dragEvent = null;
+    if (!e) return;
     // Sidebar width resize (#10)
     if (drawerResizeOp) {
       setDrawerWidth(drawerResizeOp.startW + (e.clientX - drawerResizeOp.startX));
       return;
     }
     if (!dragOp) return;
+    noteCanvasMotion();
 
     if (dragOp.type === "pan") {
       const dx = e.clientX - dragOp.startX, dy = e.clientY - dragOp.startY;
@@ -3069,36 +3182,19 @@
     if (dragOp.type === "move-selection") {
       if (!dragOp.moved && Math.hypot(dx, dy) > 2) dragOp.moved = true;
       if (!dragOp.moved) return;
-      for (const o of dragOp.frames) {
-        o.f.x = Math.round(o.x + dx);
-        o.f.y = Math.round(o.y + dy);
-        const dom = el.framesLayer.querySelector(`[data-frame-id="${o.f.id}"]`);
-        if (dom) { dom.style.left = `${o.f.x}px`; dom.style.top = `${o.f.y}px`; }
+      for (const node of dragOp.nodes) {
+        node.box.x = Math.round(node.x + dx);
+        node.box.y = Math.round(node.y + dy);
+        if (node.dom) node.dom.style.transform = `translate3d(${node.box.x - node.x}px, ${node.box.y - node.y}px, 0)`;
       }
-      for (const o of dragOp.items) {
-        o.it.x = Math.round(o.x + dx);
-        o.it.y = Math.round(o.y + dy);
-        const dom = el.itemsLayer.querySelector(`[data-item-id="${o.it.id}"]`);
-        if (dom) { dom.style.left = `${o.it.x}px`; dom.style.top = `${o.it.y}px`; }
-      }
-      for (const o of dragOp.notes) {
-        o.n.x = Math.round(o.x + dx);
-        o.n.y = Math.round(o.y + dy);
-        const dom = el.notesLayer.querySelector(`[data-note-id="${o.n.id}"]`);
-        if (dom) { dom.style.left = `${o.n.x}px`; dom.style.top = `${o.n.y}px`; }
-      }
-      if (dragOp.frames.length) renderArrows();
+      if (dragOp.hasFrames) renderArrows();
       return;
     }
 
     if (dragOp.type === "resize-item") {
       const res = computeResize(dragOp.orig, dragOp.handle, dx, dy, e, 50, 50);
       Object.assign(dragOp.item, res);
-      const dom = el.itemsLayer.querySelector(`[data-item-id="${dragOp.item.id}"]`);
-      if (dom) {
-        dom.style.left = `${res.x}px`; dom.style.top = `${res.y}px`;
-        dom.style.width = `${res.w}px`; dom.style.height = `${res.h}px`;
-      }
+      positionCanvasNode(dragOp.dom, res, true);
       return;
     }
 
@@ -3115,27 +3211,25 @@
           c.it.y = Math.round(res.y + (c.y - dragOp.orig.y) * sy);
           c.it.w = Math.max(32, Math.round(c.w * s));
           c.it.h = Math.max(32, Math.round(c.h * s));
+          positionCanvasNode(c.dom, c.it, true);
         }
         for (const c of dragOp.childNotes || []) {
           c.n.x = Math.round(res.x + (c.x - dragOp.orig.x) * sx);
           c.n.y = Math.round(res.y + (c.y - dragOp.orig.y) * sy);
           c.n.w = Math.max(80, Math.round(c.w * s));
           c.n.h = Math.max(50, Math.round(c.h * s));
+          positionCanvasNode(c.dom, c.n, true);
         }
-        renderItems(); renderNotes();
       }
-      renderFrames(); renderArrows();
+      positionCanvasNode(dragOp.dom, res, true);
+      renderArrows();
       return;
     }
 
     if (dragOp.type === "resize-note") {
       const res = computeResize(dragOp.orig, dragOp.handle, dx, dy, e, 140, 90);
       Object.assign(dragOp.note, res);
-      const dom = el.notesLayer.querySelector(`[data-note-id="${dragOp.note.id}"]`);
-      if (dom) {
-        dom.style.left = `${res.x}px`; dom.style.top = `${res.y}px`;
-        dom.style.width = `${res.w}px`; dom.style.height = `${res.h}px`;
-      }
+      positionCanvasNode(dragOp.dom, res, true);
       return;
     }
 
@@ -3193,9 +3287,10 @@
       }
       updateSelectionDomClasses();
     }
-  });
+  }
 
   window.addEventListener("mouseup", (e) => {
+    flushDragMove();
     if (drawerResizeOp) {
       drawerResizeOp = null;
       el.drawerResizer.classList.remove("resizing");
@@ -3236,7 +3331,13 @@
     }
 
     if (op.moved || op.type.startsWith("resize")) {
-      renderFrames(); renderFrameJumpList();
+      if (op.type === "move-selection") {
+        for (const node of op.nodes) {
+          positionCanvasNode(node.dom, node.box);
+          if (node.dom) node.dom.style.transform = "";
+        }
+      }
+      if (op.hasFrames || op.type === "resize-frame") { renderFrames(); renderFrameJumpList(); }
       let what = "Boyut değişti";
       if (op.type === "resize-item") what = "Görsel yeniden boyutlandı";
       else if (op.type === "resize-note") what = "Not yeniden boyutlandı";
@@ -3853,20 +3954,119 @@
   }
 
   // --- LIGHTBOX ---
+  const lightboxImages = new Map();
+  let lightboxKey = null, lightboxWarmTimer = null, lightboxFramesKey = null;
+
+  function lightboxOpen() {
+    return !el.lightboxModal.classList.contains("hidden");
+  }
+
+  function prepareLightboxImage(url, priority) {
+    const cached = lightboxImages.get(url);
+    if (cached) {
+      if (priority === "high") cached.img.fetchPriority = priority;
+      return cached;
+    }
+    const img = new Image();
+    img.fetchPriority = priority;
+    img.src = url;
+    const slot = { img, ready: false, decoded: null };
+    slot.decoded = img.decode().then(() => (slot.ready = true), () => false);
+    lightboxImages.set(url, slot);
+    return slot;
+  }
+
+  function warmLightboxNeighbors() {
+    clearTimeout(lightboxWarmTimer);
+    const count = state.lightboxList.length;
+    const current = state.assetsById[state.lightboxList[state.lightboxIdx]?.assetId];
+    const keep = new Set([current?.thumb_url, current?.url]);
+    const previews = new Set(), originals = new Set();
+    for (let d = 1; d <= Math.min(5, count - 1); d++) {
+      for (const offset of [-d, d]) {
+        const entry = state.lightboxList[(state.lightboxIdx + offset + count) % count];
+        const next = entry && state.assetsById[entry.assetId];
+        if (!next || next === current) continue;
+        if (next.thumb_url) previews.add(next.thumb_url);
+        // Only the immediate stills get decoded at full size. GIFs and videos wait for selection.
+        if (d === 1 && !next.animated && next.kind !== "video" && next.width * next.height <= 10_000_000) originals.add(next.url);
+      }
+    }
+    for (const url of [...previews, ...originals]) keep.add(url);
+    for (const [url, slot] of lightboxImages) {
+      if (!keep.has(url)) {
+        if (!slot.ready) slot.img.removeAttribute("src");
+        lightboxImages.delete(url);
+      }
+    }
+    lightboxWarmTimer = setTimeout(() => {
+      if (!lightboxOpen()) return;
+      for (const url of previews) prepareLightboxImage(url, "low");
+      for (const url of originals) prepareLightboxImage(url, "low");
+    }, 90);
+  }
+
+  function sizeLightboxMedia() {
+    const a = state.assetsById[state.lightboxList[state.lightboxIdx]?.assetId];
+    if (!a || !lightboxOpen()) return;
+    const box = el.lbImage.parentElement;
+    const w = a.width || 520, h = a.height || 520;
+    const scale = Math.max(0, Math.min(1, (box.clientWidth - 36) / w, (box.clientHeight - 36) / h));
+    box.style.setProperty("--lb-width", `${Math.round(w * scale)}px`);
+    box.style.setProperty("--lb-height", `${Math.round(h * scale)}px`);
+  }
+  window.addEventListener("resize", sizeLightboxMedia);
+
+  function renderLightboxMedia(asset) {
+    const key = asset.url;
+    if (key === lightboxKey) return;
+    lightboxKey = key;
+    sizeLightboxMedia();
+    stopLightboxVideo();
+    el.lbImage.classList.remove("hidden");
+    el.lbImage.removeAttribute("src");
+    el.lbImage.alt = asset.title || "";
+
+    if (asset.kind === "video") {
+      if (asset.thumb_url) el.lbImage.src = asset.thumb_url;
+      el.lbVideo.poster = asset.thumb_url || "";
+      el.lbVideo.onloadeddata = () => {
+        if (lightboxKey !== key || !lightboxOpen()) return;
+        el.lbImage.classList.add("hidden");
+        el.lbVideo.classList.remove("hidden");
+      };
+      el.lbVideo.src = key;
+      el.lbVideo.muted = true;
+      el.lbVideo.play().catch(() => {});
+    } else {
+      const full = prepareLightboxImage(key, "high");
+      if (full.ready) el.lbImage.src = key;
+      else {
+        if (asset.thumb_url) el.lbImage.src = asset.thumb_url;
+        full.decoded.then((ready) => {
+          if (ready && lightboxOpen() && lightboxKey === key) el.lbImage.src = key;
+        });
+      }
+    }
+    warmLightboxNeighbors();
+  }
+
   function openLightboxForCanvasItem(itemId) {
     const list = state.board.items.map((it) => ({ assetId: it.asset_id, itemId: it.id }));
     const idx = list.findIndex((x) => x.itemId === itemId);
     if (idx < 0) return;
     state.lightboxList = list; state.lightboxIdx = idx;
-    renderLightbox();
     el.lightboxModal.classList.remove("hidden");
+    syncBoardMedia();
+    renderLightbox();
   }
 
   function openLightboxForAssets(assetList, idx) {
     state.lightboxList = assetList.map((a) => ({ assetId: a.id, itemId: null }));
     state.lightboxIdx = Math.max(0, idx);
-    renderLightbox();
     el.lightboxModal.classList.remove("hidden");
+    syncBoardMedia();
+    renderLightbox();
   }
 
   function renderLightbox() {
@@ -3877,19 +4077,7 @@
     const item = entry.itemId ? state.board.items.find((x) => x.id === entry.itemId) : null;
 
     el.lbTitle.textContent = `${asset.title} (${state.lightboxIdx + 1}/${state.lightboxList.length})`;
-    if (asset.kind === "video") {
-      el.lbImage.classList.add("hidden");
-      el.lbVideo.classList.remove("hidden");
-      if (el.lbVideo.getAttribute("src") !== asset.url) {
-        el.lbVideo.src = asset.url;
-        el.lbVideo.muted = true;
-        el.lbVideo.play().catch(() => {});
-      }
-    } else {
-      stopLightboxVideo();
-      el.lbImage.classList.remove("hidden");
-      el.lbImage.src = asset.url;
-    }
+    renderLightboxMedia(asset);
     const dur = asset.kind === "video" && asset.duration ? ` · ${Math.floor(asset.duration / 60)}:${String(Math.round(asset.duration % 60)).padStart(2, "0")}` : "";
     el.lbMeta.textContent = `${asset.width}×${asset.height}px${dur}`;
 
@@ -3911,11 +4099,12 @@
     el.lbPrimaryBtn.style.display = item ? "" : "none";
 
     el.lbNoteInput.value = item ? (item.note || "") : (asset.title || "");
-    el.lbMoveFrameSelect.innerHTML = `<option value="">${item ? "Çerçeveye Taşı…" : "Çerçeveye Ekle…"}</option>`;
-    for (const f of state.board.frames) {
-      const opt = document.createElement("option");
-      opt.value = f.id; opt.textContent = f.title;
-      el.lbMoveFrameSelect.appendChild(opt);
+    const framesKey = JSON.stringify([!!item, state.board.frames.map(({ id, title }) => [id, title])]);
+    if (framesKey !== lightboxFramesKey) {
+      lightboxFramesKey = framesKey;
+      const options = [new Option(item ? "Çerçeveye Taşı…" : "Çerçeveye Ekle…", "")];
+      for (const f of state.board.frames) options.push(new Option(f.title, f.id));
+      el.lbMoveFrameSelect.replaceChildren(...options);
     }
   }
 
@@ -3931,13 +4120,22 @@
   };
   function stopLightboxVideo() {
     if (!el.lbVideo) return;
+    el.lbVideo.onloadeddata = null;
     el.lbVideo.pause();
     el.lbVideo.classList.add("hidden");
     if (el.lbVideo.getAttribute("src")) { el.lbVideo.removeAttribute("src"); el.lbVideo.load(); }
   }
   function closeLightbox() {
+    lightboxKey = null;
+    clearTimeout(lightboxWarmTimer);
+    for (const slot of lightboxImages.values()) if (!slot.ready) slot.img.removeAttribute("src");
+    lightboxImages.clear();
+    el.lbImage.removeAttribute("src");
     stopLightboxVideo();
     el.lightboxModal.classList.add("hidden");
+    syncBoardMedia();
+    scheduleSrcUpgrade();
+    scheduleVideoPosters();
   }
   // toggle = true: clicking the active mark again clears it (buttons); keys always set exactly what they say.
   function lightboxSetFeedback(value, toggle) {
@@ -4733,8 +4931,8 @@
 
     if (!el.lightboxModal.classList.contains("hidden")) {
       if (e.key === "Escape") closeLightbox();
-      else if (!inText && e.key === "ArrowLeft") el.lbPrevBtn.click();
-      else if (!inText && e.key === "ArrowRight") el.lbNextBtn.click();
+      else if (!inText && e.key === "ArrowLeft") { e.preventDefault(); el.lbPrevBtn.click(); }
+      else if (!inText && e.key === "ArrowRight") { e.preventDefault(); el.lbNextBtn.click(); }
       else if (!inText && !e.ctrlKey && !e.metaKey && !e.altKey && ["j", "k"].includes(e.key.toLowerCase())) {
         e.preventDefault();
         lightboxSetFeedback(e.key.toLowerCase() === "j" ? "approve" : "reject", true);

@@ -2508,8 +2508,9 @@ def api_set_asset_poster(asset_id: str, file: UploadFile = File(...)):
         im.save(tmp, format="WEBP", quality=84)
         os.replace(tmp, tp)
         a["poster"] = True
+        a["thumb_url"] = f"/thumbs/{tp.name}?v={time.time_ns()}"
         save_assets(assets)
-    return {"ok": True, "assets_rev": ASSETS_REV}
+        return {"ok": True, "asset": a, "assets_rev": ASSETS_REV}
 
 
 @app.delete("/api/assets/{asset_id}")

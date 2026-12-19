@@ -616,9 +616,14 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .canvas-viewport {
   position: absolute; inset: 0; overflow: hidden;
   background-color: var(--bg-canvas);
+  outline: none; cursor: default;
+}
+.canvas-grid {
+  position: absolute; inset: -224px;
+  pointer-events: none; will-change: transform;
   background-image: radial-gradient(circle, var(--dot-color) 1.2px, transparent 1.2px);
   background-size: 28px 28px;
-  outline: none; cursor: default;
+  background-position: 224px 224px;
 }
 .canvas-viewport.panning { cursor: grabbing !important; }
 .canvas-viewport.space-pan { cursor: grab !important; }
@@ -1417,6 +1422,10 @@ body.asset-dragging .asset-grid { overflow-y: hidden; }
 .lightbox-actions { display: flex; align-items: center; gap: 6px; }
 .lightbox-main { flex: 1; position: relative; display: flex; align-items: center; justify-content: center; background: #0a0b0e; overflow: hidden; padding: 18px; }
 .lightbox-main img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 6px; }
+.lightbox-main #lbImage, .lightbox-main #lbVideo {
+  width: min(var(--lb-width, 100%), 100%);
+  height: min(var(--lb-height, 100%), 100%);
+}
 .lb-nav {
   position: absolute; top: 50%; transform: translateY(-50%); width: 42px; height: 56px;
   border-radius: 12px; border: 1px solid var(--border-strong); background: rgba(22, 23, 29, 0.84);
