@@ -1749,12 +1749,17 @@ def _sync_skills_locked() -> dict[str, dict]:
     return out
 
 
-_write_guide_file()
-try:
-    if _owns_skills():
-        _sync_skills()
-except Exception:
-    pass
+def _bg_sync_guide_and_skills() -> None:
+    try:
+        _write_guide_file()
+        if _owns_skills():
+            _sync_skills()
+    except Exception:
+        pass
+
+
+if not os.environ.get("REFBOARD_HEALTHCHECK"):
+    threading.Thread(target=_bg_sync_guide_and_skills, daemon=True, name="refboard-skill-sync").start()
 
 
 @app.get("/api/agent/status")
@@ -2793,8 +2798,9 @@ def api_changes(
     hist = _load_history(project_id)
     entries = hist.get("entries") or []
     if not entries:
+        b = _read_json(get_board_path(project_id), {})
         return {"since": None, "steps": [], "changes": [], "changed_ids": [], "selection": _selection_info(project_id),
-                "feedback": _feedback_delta({}, {}), "feedback_totals": {}}
+                "feedback": _feedback_delta({}, {}), "feedback_totals": _feedback_counts(b.get("items") or [])}
     idx = int(hist.get("index", len(entries) - 1))
     if steps:
         base, since = max(0, idx - steps), f"son {steps} adım"

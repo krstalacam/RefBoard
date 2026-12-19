@@ -458,11 +458,28 @@ def render_board_png(
             fb = (it.get("feedback") or "").strip().lower()
             if fb in ("approve", "reject", "star"):
                 fb_col = {"approve": (22, 163, 74, 235), "reject": (220, 38, 38, 235), "star": (234, 179, 8, 240)}[fb]
-                fb_sym = {"approve": "✓", "reject": "✕", "star": "★"}[fb]
                 bs = max(18, int(22 * eff_scale))
                 bx0, by0 = px + w_px - bs - 4, py + 4
                 draw_main.rounded_rectangle([bx0, by0, bx0 + bs, by0 + bs], radius=max(4, bs // 4), fill=fb_col)
-                draw_main.text((bx0 + max(3, bs // 4), by0 + max(1, bs // 8)), fb_sym, fill=(255, 255, 255, 255), font=cap_font)
+                sw = max(2, bs // 8)
+                if fb == "approve":
+                    draw_main.line([
+                        (bx0 + bs * 0.24, by0 + bs * 0.54),
+                        (bx0 + bs * 0.44, by0 + bs * 0.72),
+                        (bx0 + bs * 0.78, by0 + bs * 0.30),
+                    ], fill=(255, 255, 255, 255), width=sw, joint="curve")
+                elif fb == "reject":
+                    m = bs * 0.28
+                    draw_main.line([(bx0 + m, by0 + m), (bx0 + bs - m, by0 + bs - m)], fill=(255, 255, 255, 255), width=sw)
+                    draw_main.line([(bx0 + bs - m, by0 + m), (bx0 + m, by0 + bs - m)], fill=(255, 255, 255, 255), width=sw)
+                else:
+                    cx, cy, r1, r2 = bx0 + bs * 0.5, by0 + bs * 0.52, bs * 0.34, bs * 0.15
+                    pts = []
+                    for k in range(10):
+                        ang = math.radians(-90 + k * 36)
+                        r = r1 if k % 2 == 0 else r2
+                        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
+                    draw_main.polygon(pts, fill=(255, 255, 255, 255))
 
             caption = (it.get("note") or "").strip()
             if caption:
@@ -518,7 +535,7 @@ def render_board_png(
                     tag(max(2, tx(it["x"]) + 3), max(2, ty(it["y"]) + 3), it["id"])
         for n in render_notes:
             if ts(n["w"]) >= 80:
-                tag(min(out_w - 2, tx(n["x"] + n["w"]) - 3), max(2, ty(n["y"]) + 3), n["id"], (250, 220, 120, 255), True)
+                tag(min(out_w - 2, tx(n["x"] + n["w"])), max(2, ty(n["y"]) - 16), n["id"], (250, 220, 120, 255), True)
         for f in render_frames:
             tag(max(2, tx(f["x"] + f["w"])), max(2, ty(f["y"]) - 20), f["id"], (140, 200, 255, 255), True)
 
@@ -541,6 +558,7 @@ def _draw_sheet_cell(sheet: Image.Image, draw: ImageDraw.ImageDraw, a: dict, ass
                      x: int, y: int, cell: int, font, small_font, meta: bool) -> None:
     lab_h = 34 if meta else 20
     dom_colors = []
+    drawn = False
     try:
         im = _open_scaled(a, assets_dir, cell, cell)
         if im is not None:
@@ -549,8 +567,14 @@ def _draw_sheet_cell(sheet: Image.Image, draw: ImageDraw.ImageDraw, a: dict, ass
                 dom_colors = extract_dominant_colors(im, count=3)
             im.thumbnail((cell, cell), Image.Resampling.LANCZOS)
             sheet.paste(im, (x + (cell - im.width) // 2, y + (cell - im.height) // 2))
+            drawn = True
     except Exception:
         pass
+    if not drawn:
+        draw.rectangle([x + 2, y + 2, x + cell - 2, y + cell - 2], fill=(28, 20, 26), outline=(120, 52, 62), width=1)
+        msg = "dosya eksik"
+        mw = draw.textlength(msg, font=small_font)
+        draw.text((x + (cell - mw) // 2, y + cell // 2 - 6), msg, fill=(210, 140, 150), font=small_font)
     draw.rectangle([x, y + cell, x + cell, y + cell + lab_h], fill=(24, 26, 36))
     aspect = _aspect_label(a.get("width") or 0, a.get("height") or 0) if meta else ""
     if meta and aspect:

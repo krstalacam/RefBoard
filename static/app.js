@@ -3505,10 +3505,15 @@
   }
   window.addEventListener("blur", cancelPan);
 
+  let resizeSettleTimer = null;
   window.addEventListener("resize", () => {
-    if (canvasMoving) return;
-    scheduleSrcUpgrade();
-    if (state.board.items.length > CULL_MIN) scheduleCull();
+    clearTimeout(resizeSettleTimer);
+    resizeSettleTimer = setTimeout(() => {
+      if (canvasMoving) return;
+      scheduleSrcUpgrade();
+      syncBoardMedia();
+      if (state.board.items.length > CULL_MIN) scheduleCull();
+    }, 180);
   });
 
   el.viewport.addEventListener("dblclick", (e) => {
@@ -5184,13 +5189,14 @@
 
   async function init() {
     try {
-      await loadHealth();
-      await Promise.all([loadAssets(), loadProjects()]);
-      requestAnimationFrame(() => requestAnimationFrame(() => fitAll()));
+      // Load active board + health first so the canvas opens immediately; load the sidebar library in background.
+      await Promise.all([loadHealth(), loadProjects()]);
+      fitAll();
     } finally {
       if (el.bootSplash) el.bootSplash.classList.add("done");
       try { performance.mark("rb-init-done"); } catch (_) {}
     }
+    loadAssets().catch(() => {});
   }
   init();
 })();

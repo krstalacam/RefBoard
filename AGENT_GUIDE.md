@@ -27,7 +27,7 @@ RefBoard then installs and updates its skill there. Claude Code, Gemini CLI, Cod
    - Pinterest search (supports multiple queries in 1 call): `pin-search "zen garden" "moss stone" -n 10 [--random] [--offset 10]`
    - Pinterest board: `pin-board <url> [-n 10] [--random] [--offset 20] [--section "Ad"] [--sheet|--no-sheet]`
    - Single pins: `pin <pin_url|pin.it|i.pinimg.com…>`; local images: `import-file <paths…>`
-   - Library browse: `assets --all --sheet-size 25` (paginated 5×5 sheets with ratio & palette), `--unused`, `--used`, `--dupes`
+   - Library browse: `assets --all --sheet-size 25 [--page N]` (paginated 5×5 sheets with ratio & palette), `--unused`, `--used`, `--dupes`
 3. One `batch` (atomic; `--dry-run` checks schema + lint without saving). End each frame with `pack_frame` + `"fit":true` (automatically reflows overlapping frames below), or finish with `layout_frames`.
 4. Only set `is_primary: true` when the user explicitly asks for a primary/hero reference.
 5. Check visually with `snapshot -p <id>` (use `--no-labels` for clean aesthetic review) or `board --brief -p <id>` for lightweight layout checks.

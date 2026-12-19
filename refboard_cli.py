@@ -347,15 +347,30 @@ def cmd_assets(args):
         a["thumb_path"] = str(ASSETS_DIR / "thumbs" / a["thumb_filename"]) if a.get("thumb_filename") else str(ASSETS_DIR / a["filename"])
     if args.json:
         return _emit({"count": len(assets), "assets": assets})
-    print(f"Toplam: {len(assets)} görsel  (id | boyut | başlık)")
-    for a in assets:
-        col_txt = f" [{a['collection']}]" if a.get("collection") else ""
-        print(f"  {a['id']} | {a['width']}x{a['height']} | {a['title'][:50]}{col_txt}")
+    paginated = bool(args.all or args.used or args.sheet_size or args.page)
+    page_sz = max(1, min(60, args.sheet_size or 25))
+    total_pages = -(-len(assets) // page_sz) if assets else 0
+    if args.page and assets:
+        pnum = max(1, min(total_pages, args.page))
+        slice_assets = assets[(pnum - 1) * page_sz : pnum * page_sz]
+        print(f"Toplam: {len(assets)} görsel · Sayfa {pnum}/{total_pages} ({len(slice_assets)} görsel)  (id | boyut | başlık)")
+        for a in slice_assets:
+            col_txt = f" [{a['collection']}]" if a.get("collection") else ""
+            print(f"  {a['id']} | {a['width']}x{a['height']} | {a['title'][:50]}{col_txt}")
+        if not args.no_sheet:
+            _sheets_paginated([a["id"] for a in assets], page_size=page_sz, cell=args.cell or 300, meta=True, only_page=pnum)
+        return
+    compact = paginated and not args.no_sheet and not args.verbose and len(assets) > 60
+    if compact:
+        print(f"Toplam: {len(assets)} görsel ({total_pages} sayfa × {page_sz}) — tek sayfa için --page N, tam metin için --verbose")
+    else:
+        print(f"Toplam: {len(assets)} görsel  (id | boyut | başlık)")
+        for a in assets:
+            col_txt = f" [{a['collection']}]" if a.get("collection") else ""
+            print(f"  {a['id']} | {a['width']}x{a['height']} | {a['title'][:50]}{col_txt}")
     if args.no_sheet or not assets:
         return
-    paginated = bool(args.all or args.used or args.sheet_size)
     if paginated:
-        page_sz = max(1, min(60, args.sheet_size or 25))
         cell = args.cell or 300
         _sheets_paginated([a["id"] for a in assets], page_size=page_sz, cell=cell, meta=True)
     else:
@@ -812,14 +827,16 @@ def _sheet(ids: list[str], out: str | None = None, cell: int = 200, meta: bool =
     print(f"Önizleme (hepsi tek görselde, id etiketli): {path.resolve()}")
 
 
-def _sheets_paginated(ids: list[str], page_size: int = 25, cell: int = 300, meta: bool = True, out_dir: str | None = None) -> None:
+def _sheets_paginated(ids: list[str], page_size: int = 25, cell: int = 300, meta: bool = True,
+                      out_dir: str | None = None, only_page: int | None = None) -> None:
     """Writes paginated contact sheets (sheet_1.png .. sheet_N.png) for large libraries."""
     if not ids:
         return
     base_dir = Path(out_dir) if out_dir else (Path(tempfile.gettempdir()) / "refboard" / f"sheets_{hashlib.sha1(','.join(ids).encode()).hexdigest()[:8]}")
     base_dir.mkdir(parents=True, exist_ok=True)
     total_pages = -(-len(ids) // page_size)
-    for page_idx in range(total_pages):
+    indices = [only_page - 1] if only_page else list(range(total_pages))
+    for page_idx in indices:
         chunk = ids[page_idx * page_size:(page_idx + 1) * page_size]
         params = {"ids": ",".join(chunk), "cell": cell, "meta": str(meta).lower(), "cols": 5}
         data = _req("GET", "/api/assets/sheet", params=params, timeout=90)["bytes"]
@@ -1189,10 +1206,12 @@ def cmd_changes(args):
     fbd = res.get("feedback") or {}
     parts = [f"{fbd[k]} {w}" for k, w in (("liked", "beğenildi"), ("disliked", "beğenilmedi"),
                                            ("starred", "yıldızlandı"), ("cleared", "işareti kalktı")) if fbd.get(k)]
+    t = res.get("feedback_totals") or {}
     if parts:
-        t = res.get("feedback_totals") or {}
         print("Beğeni: " + ", ".join(parts) + f"  (şu an: ✓{t.get('approve', 0)} ✕{t.get('reject', 0)} işaretsiz {t.get('none', 0)})"
               + "  → ayrıntı için: likes --liked / --disliked")
+    elif t:
+        print(f"Beğeni: ✓{t.get('approve', 0)} ✕{t.get('reject', 0)} işaretsiz {t.get('none', 0)}")
     if sel.get("labels"):
         print("Seçili (uygulamada): " + "; ".join(sel["labels"]))
     if args.view:
@@ -1250,6 +1269,8 @@ def main():
     s.add_argument("--search", "-s")
     s.add_argument("--board", "-b")
     s.add_argument("--limit", type=int)
+    s.add_argument("--page", type=int, help="Yalnız bu sayfayı listele ve PNG üret")
+    s.add_argument("--verbose", action="store_true", help="Büyük kütüphanede tüm satırları yazdır")
     s = add("board", cmd_board, "Pano içeriği (id, rect, başlık)")
     s.add_argument("--frame", help="Yalnızca bu çerçeve")
     s.add_argument("--brief", action="store_true", help="Yalnızca çerçeve özetleri")

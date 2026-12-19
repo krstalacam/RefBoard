@@ -574,9 +574,9 @@ class RefBoardForm : Form {
             }
         } catch { }
 
-        for (int i = 0; i < 50; i++) {
+        for (int i = 0; i < 250; i++) {
             if (IsRefBoardHealthy(activePort)) return;
-            Thread.Sleep(200);
+            Thread.Sleep(40);
         }
     }
 
@@ -727,7 +727,8 @@ class RefBoardForm : Form {
     }
 
     private async void OnFormLoad(object sender, EventArgs e) {
-        await Task.Run(() => EnsureServer());
+        // Start server and WebView2 runtime in parallel to cut cold-start latency.
+        var serverTask = Task.Run(() => EnsureServer());
         try {
             string userData = Path.Combine(baseDir, "data", "webview2_profile");
             Directory.CreateDirectory(userData);
@@ -750,6 +751,7 @@ class RefBoardForm : Form {
                 }
             };
             this.webView.CoreWebView2.WebMessageReceived += OnWebMessage;
+            await serverTask;
             this.webView.Source = new Uri("http://127.0.0.1:" + activePort + "/");
         } catch (Exception ex) {
             MessageBox.Show("WebView2 başlatılamadı:\n" + ex.Message, "RefBoard", MessageBoxButtons.OK, MessageBoxIcon.Error);
