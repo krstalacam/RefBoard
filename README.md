@@ -29,8 +29,8 @@ Kaldırmak için: **Ayarlar → Uygulamalar → RefBoard → Kaldır** (verileri
 - **İçe aktarma:** Pinterest pano/pin linki, görsel URL'si, sürükle-bırak veya `Ctrl+V`. Görseller yerel kütüphanede saklanır, projeler arasında tekrar kullanılır.
 - **Pano:** çerçeveler, notlar, oklar; orta tuş / `Space` + sürükle ile kaydır, tekerlekle yakınlaş (%7–800).
   `G` gri ton, `F` sığdır, `P` ızgara diz, `Tab` panelleri gizle.
-- **Beğen / Beğenme:** görsele sağ tık → Beğen, Beğenme, Temizle (ya da `L` `D` `U`; birden fazla görsel seçiliyse hepsine). Kartta yeşil tik / kırmızı çarpı, üstte süzgeç (Hepsi · Beğenilen · Beğenilmeyen · İşaretsiz, yanında sayılar), seçili görsel / çerçeve / tüm pano için sıfırlama. Ajanlar `likes` komutuyla beğenilenleri sayfa sayfa kontak PNG olarak görür; ekran görüntüsü göndermek gerekmez.
-- **Hareketli görseller:** GIF, animasyonlu WebP ve kısa videolar (`.mp4`, `.webm`) panoda ve ön izlemede oynar.
+- **Beğen / Beğenme:** görsele sağ tık → üstte iki başparmak düğmesi (ya da `J` beğen / `K` beğenme; aynı işarete tekrar basınca kalkar; çoklu seçimde hepsine). Kartta yeşil / kırmızı çerçeve. Ajanlar `likes` komutuyla beğenilenleri sayfa sayfa kontak PNG olarak görür, süzgeç ve sıfırlama (`feedback-reset`) ajanın işidir; ekran görüntüsü göndermek gerekmez.
+- **Hareketli görseller:** GIF, animasyonlu WebP ve kısa videolar (`.mp4`, `.webm`) panoda ve ön izlemede oynar (yalnız ekranda görünenler). Kütüphane 100.000 görsele kadar sayfa sayfa (200'er) yüklenir.
 - **Geçmiş:** her değişiklik geri alınabilir; yedekler; ajanların yaptığı işler adlarıyla görünür.
 - **Dışa aktarma:** tam pano veya tek çerçeve için yüksek çözünürlüklü PNG; Blender/Unity için klasörlere dışa aktarma.
 - **Ajanlar:** RefBoard, Claude Code ve Gemini için skill'ini kendisi kurar ve günceller; diğer ajanlar

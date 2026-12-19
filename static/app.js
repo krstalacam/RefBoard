@@ -40,6 +40,8 @@
     folder: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>`,
     chevR: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>`,
     check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
+    thumbUp: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H3V10z"/><path d="M7 10l4-8a2.5 2.5 0 0 1 2.5 2.5V8H20a2 2 0 0 1 2 2.3l-1.4 8A2 2 0 0 1 18.6 20H7"/></svg>`,
+    thumbDown: `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V3h4v11z"/><path d="M17 14l-4 8a2.5 2.5 0 0 1-2.5-2.5V16H4a2 2 0 0 1-2-2.3l1.4-8A2 2 0 0 1 5.4 4H17"/></svg>`,
     like: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`,
     dislike: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`,
     unmark: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><line x1="5.6" y1="5.6" x2="18.4" y2="18.4"/></svg>`,
@@ -68,7 +70,9 @@
     assetsRev: null,
     assets: [],
     assetsById: {},
-    fbFilter: "all",            // like/dislike filter: all | approve | reject | none
+    assetsTotal: 0,
+    assetsMatched: 0,
+    assetFacets: { categories: [], collections: [] },
     fbTally: { approve: 0, reject: 0, none: 0 }, // marks changed since the last save (history summary)
     assetFilterMode: "all",
     assetSearch: "",
@@ -128,9 +132,6 @@
     btnOpenAgentModal: $("btnOpenAgentModal"),
     agentMenuDot: $("agentMenuDot"),
     agentModal: $("agentModal"),
-    fbBar: $("fbBar"),
-    fbResetPopover: $("fbResetPopover"),
-    btnFbReset: $("btnFbReset"),
     lbVideo: $("lbVideo"),
     lbLikeBtn: $("lbLikeBtn"),
     lbDislikeBtn: $("lbDislikeBtn"),
@@ -597,7 +598,7 @@
   }
 
   function closeTopPopovers(exceptId = null) {
-    for (const pop of [el.projectPopover, el.frameJumpPopover, el.boardMenuPopover, el.fbResetPopover]) {
+    for (const pop of [el.projectPopover, el.frameJumpPopover, el.boardMenuPopover]) {
       if (pop && pop.id !== exceptId) pop.classList.add("hidden");
     }
   }
@@ -793,7 +794,7 @@
       markServerBoard(res.rev);
       clearSelection();
       renderAll();
-      toast(`Geri alındı: ${res.entry.summary}`, "info", 1600);
+      toast(`Geri alındı: ${(res.from_entry || res.entry).summary}`, "info", 1600);
     } catch (e) {
       toast(e.message, "info", 1400);
     }
@@ -808,7 +809,7 @@
       markServerBoard(res.rev);
       clearSelection();
       renderAll();
-      toast(`İleri alındı: ${res.entry.summary}`, "info", 1600);
+      toast(`Yinelendi: ${res.entry.summary}`, "info", 1600);
     } catch (e) {
       toast(e.message, "info", 1400);
     }
@@ -864,16 +865,29 @@
     } catch (_) {}
   }
 
-  function getAssetCategory(a) {
-    const src = String(a.source_url || "").toLowerCase();
-    if (a.board_source || src.includes("pinterest.") || src.includes("pin.it/")) return "pinterest";
-    if (src.startsWith("http://") || src.startsWith("https://")) return "web";
-    return "local";
+  // --- LIBRARY (paged: the server filters/searches/counts, the app only ever holds the pages it has shown) ---
+  const ASSET_PAGE = 200;
+  let assetLoadSeq = 0;
+  let assetListReady = false;
+  let moreAssetsSeq = -1;
+  let assetQueryKey = "";
+
+  function assetQuery(offset, limit) {
+    const p = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+    const m = state.assetFilterMode;
+    if (m === "unused") { if (state.activeProjectId) p.set("unused_in", state.activeProjectId); }
+    else if (m.startsWith("cat:")) p.set("category", m.slice(4));
+    else if (m.startsWith("col:")) p.set("collection", m.slice(4));
+    else if (m.startsWith("proj:")) p.set("project", m.slice(5));
+    const q = state.assetSearch.trim();
+    if (q) p.set("q", q);
+    return p.toString();
   }
 
   function renderAssetFilterChips() {
     if (!el.assetFilterRow) return;
-    const cats = new Set(state.assets.map(getAssetCategory));
+    const f = state.assetFacets || {};
+    const cats = new Set(f.categories || []);
     const chips = [
       { id: "all", label: "Tümü", title: "Tüm görseller" },
       { id: "unused", label: "Boşta", title: "Panoda olmayan görseller" },
@@ -883,11 +897,7 @@
     if (cats.has("web")) chips.push({ id: "cat:web", label: "Web", title: "Web bağlantısından eklenenler" });
 
     // Collections (dragged folders + Pinterest board names)
-    const cols = new Set();
-    for (const a of state.assets) {
-      if (a.collection) cols.add(a.collection);
-    }
-    for (const col of Array.from(cols).sort((a, b) => a.localeCompare(b, "tr"))) {
+    for (const col of f.collections || []) {
       chips.push({ id: `col:${col}`, label: col, title: `Klasör / Pano: ${col}` });
     }
 
@@ -913,7 +923,7 @@
       btn.onclick = () => {
         state.assetFilterMode = c.id;
         el.assetFilterRow.querySelectorAll(".seg-chip").forEach((x) => x.classList.toggle("active", x.dataset.filter === c.id));
-        renderAssetGrid();
+        restartAssetList();
       };
       el.assetFilterRow.appendChild(btn);
     }
@@ -927,20 +937,89 @@
     }, { passive: false });
   }
 
-  async function loadAssets() {
-    const res = await api("/api/assets");
-    if (res.assets_rev != null) state.assetsRev = res.assets_rev;
-    // Always sort newest-added first so latest uploads/imports appear at the very top (#5)
-    state.assets = (res.assets || []).slice().sort((a, b) =>
-      String(b.created_at || "").localeCompare(String(a.created_at || ""))
-    );
-    state.assetsById = {};
-    for (const a of state.assets) state.assetsById[a.id] = a;
+  function takeAssets(list) {
+    for (const a of list || []) state.assetsById[a.id] = a;
+  }
 
+  // Reload what the library already shows (after an import, delete, poster…), keeping the scroll position.
+  async function loadAssets() {
+    clearTimeout(restartTimer);
+    const seq = ++assetLoadSeq;
+    const limit = Math.min(2000, Math.max(ASSET_PAGE, state.assets.length));
+    const query = assetQuery(0, limit);
+    assetListReady = false;
+    try {
+      const res = await api(`/api/assets?${query}`);
+      if (seq !== assetLoadSeq) return;
+      applyAssetPage(res, true);
+    } finally {
+      if (seq === assetLoadSeq) assetListReady = true;
+    }
+  }
+
+  function applyAssetPage(res, keepScroll) {
+    const st = keepScroll ? el.assetGrid.scrollTop : 0;
+    if (res.assets_rev != null) state.assetsRev = res.assets_rev;
+    state.assetsTotal = res.total ?? 0;
+    state.assetsMatched = res.matched ?? (res.assets || []).length;
+    state.assetFacets = res.facets || state.assetFacets;
+    state.assets = res.assets || [];
+    assetQueryKey = assetQuery(0, ASSET_PAGE);
+    assetListReady = true;
+    takeAssets(state.assets);
     renderAssetFilterChips();
     renderAssetGrid();
+    if (keepScroll) el.assetGrid.scrollTop = st;
     renderBoardStats();
     ensureVideoPosters();
+  }
+
+  // Filter / search changed: start again from the first page.
+  let restartTimer = null;
+  function restartAssetList(delay = 0) {
+    clearTimeout(restartTimer);
+    const seq = ++assetLoadSeq;
+    assetListReady = false;
+    restartTimer = setTimeout(async () => {
+      state.assets = [];
+      el.assetGrid.scrollTop = 0;
+      try {
+        const res = await api(`/api/assets?${assetQuery(0, ASSET_PAGE)}`);
+        if (seq === assetLoadSeq) applyAssetPage(res, false);
+      } catch (_) { /* offline banner shows */ }
+    }, delay);
+  }
+
+  async function loadMoreAssets() {
+    const seq = assetLoadSeq;
+    if (!assetListReady || moreAssetsSeq === seq || state.assets.length >= state.assetsMatched) return;
+    if (assetQueryKey !== assetQuery(0, ASSET_PAGE)) { restartAssetList(); return; }
+    moreAssetsSeq = seq;
+    try {
+      const res = await api(`/api/assets?${assetQuery(state.assets.length, ASSET_PAGE)}`);
+      if (seq !== assetLoadSeq) return;
+      if (res.assets_rev !== state.assetsRev) { await loadAssets(); return; }
+      const fresh = res.assets || [];
+      state.assetsMatched = res.matched ?? state.assetsMatched;
+      state.assets = state.assets.concat(fresh);
+      takeAssets(fresh);
+      renderAssetGrid({ append: fresh });
+      ensureVideoPosters();
+    } catch (_) { /* retried on the next scroll */ }
+    finally { if (moreAssetsSeq === seq) moreAssetsSeq = -1; }
+  }
+  el.assetGrid.addEventListener("scroll", () => {
+    const g = el.assetGrid;
+    if (g.clientHeight > 0 && g.scrollTop + g.clientHeight > g.scrollHeight - 700) loadMoreAssets();
+  }, { passive: true });
+
+  // The board only needs the library entries of its own images (never the whole library).
+  async function ensureAssets(ids) {
+    const missing = [...new Set(ids)].filter((id) => id && !state.assetsById[id]);
+    for (let k = 0; k < missing.length; k += 150) {
+      const res = await api(`/api/assets?ids=${missing.slice(k, k + 150).join(",")}`);
+      takeAssets(res.assets);
+    }
   }
 
   // Videos get a placeholder thumbnail on import (no video decoder on the server). The app grabs a real
@@ -979,7 +1058,7 @@
   }
   async function ensureVideoPosters() {
     if (posterBusy) return;
-    const todo = state.assets.filter((a) => a.kind === "video" && !a.poster && !posterTried.has(a.id));
+    const todo = Object.values(state.assetsById).filter((a) => a.kind === "video" && !a.poster && !posterTried.has(a.id));
     if (!todo.length) return;
     posterBusy = true;
     try {
@@ -1036,7 +1115,6 @@
         if (p.id === state.activeProjectId) return;
         if (state.isDirty) await saveBoardNow();
         state.activeProjectId = p.id;
-        state.fbFilter = "all";
         renderProjectList();
         await loadBoard(p.id);
         requestAnimationFrame(() => fitAll());
@@ -1051,9 +1129,7 @@
     // The user started dragging/editing while we were fetching: keep their state.
     if (opts.skipIf && opts.skipIf()) return false;
     // An agent may have placed images imported after our last library load.
-    if ((res.board.items || []).some((it) => !state.assetsById[it.asset_id])) {
-      try { await loadAssets(); } catch (_) { /* rendered once the library loads */ }
-    }
+    try { await ensureAssets((res.board.items || []).map((it) => it.asset_id)); } catch (_) { /* rendered once the library loads */ }
     if (state.lastOpenedSent !== projectId) {
       state.lastOpenedSent = projectId;
       api("/api/ui-state", {
@@ -1123,8 +1199,10 @@
       for (const dom of el.itemsLayer.querySelectorAll(".canvas-item")) {
         const it = state.board.items.find((x) => x.id === dom.dataset.itemId);
         const asset = it && state.assetsById[it.asset_id];
+        const video = dom.querySelector("video");
+        if (video) { syncVideoPlayback(video); continue; }
         const img = dom.querySelector("img");
-        if (!asset || !img || img.getAttribute("src") === asset.url) continue;
+        if (!asset || asset.animated || !img || img.getAttribute("src") === asset.url) continue;
         const r = dom.getBoundingClientRect();
         const visible = r.right > vw.left && r.left < vw.right && r.bottom > vw.top && r.top < vw.bottom;
         if (visible && pickItemSrc(it, asset) === asset.url) upgradeImg(img, asset.url);
@@ -1136,6 +1214,7 @@
     const vp = state.board.viewport;
     el.world.style.transform = `translate(${Math.round(vp.x)}px, ${Math.round(vp.y)}px) scale(${vp.zoom})`;
     scheduleSrcUpgrade();
+    if (state.board.items.length > CULL_MIN) scheduleCull();
     // Keep frame border thickness (~1.8px) AND corner radius (~14px) visually consistent at every zoom (#1 & #6)
     el.world.style.setProperty("--frame-bw", `${Math.max(2, Math.min(14, +(1.8 / vp.zoom).toFixed(2)))}px`);
     el.world.style.setProperty("--frame-br", `${Math.max(18, Math.min(72, +(14 / vp.zoom).toFixed(1)))}px`);
@@ -1168,16 +1247,15 @@
     renderItems();
     renderNotes();
     renderFrameJumpList();
-    renderAssetGrid();
+    refreshAssetGridState();
     renderBoardStats();
-    renderFeedbackBar();
   }
 
   function renderBoardStats() {
     const primCount = state.board.items.filter((x) => x.is_primary).length;
     el.boardStatsMini.innerHTML = `
       <div class="mini-stat"><div class="mini-stat-v">${state.board.items.length}</div><div class="mini-stat-l">Panoda</div></div>
-      <div class="mini-stat"><div class="mini-stat-v">${state.assets.length}</div><div class="mini-stat-l">Asset</div></div>
+      <div class="mini-stat"><div class="mini-stat-v">${state.assetsTotal || state.assets.length}</div><div class="mini-stat-l">Asset</div></div>
       <div class="mini-stat"><div class="mini-stat-v">${state.board.frames.length}</div><div class="mini-stat-l">Çerçeve</div></div>
       <div class="mini-stat"><div class="mini-stat-v">${primCount}</div><div class="mini-stat-l">Ana Ref</div></div>
     `;
@@ -1347,6 +1425,45 @@
     svg.innerHTML = inner;
   }
 
+  const CULL_MIN = 300;
+  let mediaIO = null;
+  function getMediaIO() {
+    if (!mediaIO) mediaIO = new IntersectionObserver(onMediaVisibility, { root: el.viewport, rootMargin: "250px" });
+    return mediaIO;
+  }
+  function syncVideoPlayback(video) {
+    // At fit-all zoom the clips are often tiny, even when technically on screen.
+    const width = parseFloat(video.parentElement.style.width) * state.board.viewport.zoom;
+    if (video.dataset.nearViewport === "yes" && width >= 88 && !document.hidden) {
+      if (!video.getAttribute("src")) video.src = video.dataset.videoUrl;
+      if (video.paused) video.play().catch(() => {});
+    } else video.pause();
+  }
+  function onMediaVisibility(entries) {
+    for (const e of entries) {
+      const m = e.target;
+      if (!m.isConnected) { mediaIO.unobserve(m); continue; }
+      if (m.tagName === "VIDEO") {
+        m.dataset.nearViewport = e.isIntersecting ? "yes" : "no";
+        syncVideoPlayback(m);
+      } else if (m.dataset.animUrl) {
+        if (e.isIntersecting) upgradeImg(m, m.dataset.animUrl);
+        else if (m.dataset.still && m.getAttribute("src") !== m.dataset.still) { delete m.dataset.pendingSrc; m.src = m.dataset.still; }
+      }
+    }
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (!mediaIO) return;
+    for (const video of el.itemsLayer.querySelectorAll("video")) {
+      syncVideoPlayback(video);
+    }
+  });
+  let cullTimer = null;
+  function scheduleCull() {
+    clearTimeout(cullTimer);
+    cullTimer = setTimeout(() => { if (!dragOp && state.board.items.length > CULL_MIN) renderItems(); }, 140);
+  }
+
   function renderItems() {
     // Re-use the existing <img>/<video> elements: re-creating them on every render (selection, save,
     // agent update) made every picture blank out for a frame (and restarted every video).
@@ -1356,10 +1473,19 @@
       if (im && d.dataset.itemId) prevMedia.set(d.dataset.itemId, im);
     }
     el.itemsLayer.innerHTML = "";
+    const items = document.createDocumentFragment();
     const sorted = [...state.board.items].sort((a, b) => (a.z || 0) - (b.z || 0));
+    // Big boards: only images near the screen exist in the DOM (re-checked while panning/zooming).
+    let cull = null;
+    if (sorted.length > CULL_MIN) {
+      const vp = state.board.viewport, r = el.viewport.getBoundingClientRect();
+      const w = r.width / vp.zoom, h = r.height / vp.zoom;
+      cull = { x0: -vp.x / vp.zoom - w * 0.5, x1: -vp.x / vp.zoom + w * 1.5, y0: -vp.y / vp.zoom - h * 0.5, y1: -vp.y / vp.zoom + h * 1.5 };
+    }
     for (const it of sorted) {
       const asset = state.assetsById[it.asset_id];
       if (!asset) continue;
+      if (cull && !state.selectedItemIds.has(it.id) && (it.x > cull.x1 || it.x + it.w < cull.x0 || it.y > cull.y1 || it.y + it.h < cull.y0)) continue;
       const div = document.createElement("div");
       div.className = "canvas-item";
       if (state.selectedItemIds.has(it.id)) div.classList.add("selected");
@@ -1368,7 +1494,6 @@
       if (it.flip_x) div.classList.add("item-flipx");
       const fb = fbOf(it);
       if (fb === "approve" || fb === "reject" || fb === "star") div.classList.add(`fb-${fb}`);
-      if (!itemMatchesFbFilter(it)) div.classList.add("fb-hidden");
 
       div.dataset.itemId = it.id;
       div.style.left = `${it.x}px`;
@@ -1381,29 +1506,25 @@
       const isVideo = asset.kind === "video";
       const want = pickItemSrc(it, asset);
       let img = prevMedia.get(it.id);
-      const cur = img && img.getAttribute("src");
+      const cur = img && (isVideo ? img.dataset.videoUrl : img.getAttribute("src"));
       const sameKind = !!img && (img.tagName === "VIDEO") === isVideo;
       if (!img || !sameKind || (cur !== asset.url && cur !== asset.thumb_url)) {
         if (isVideo) {
           img = document.createElement("video");
-          img.muted = true; img.defaultMuted = true; img.loop = true; img.autoplay = true;
-          img.playsInline = true; img.preload = "auto"; img.disablePictureInPicture = true; img.draggable = false;
+          img.muted = true; img.defaultMuted = true; img.loop = true;
+          img.playsInline = true; img.preload = "none"; img.disablePictureInPicture = true; img.draggable = false;
           if (asset.thumb_url) img.poster = asset.thumb_url;
-          img.src = asset.url;
+          img.dataset.videoUrl = asset.url;
         } else {
           img = document.createElement("img");
           img.decoding = "async";
           img.draggable = false;
           img.alt = asset.title || "";
           // A not-yet-loaded original starts as the (small, fast) thumbnail and upgrades in place.
-          img.src = want === asset.url && asset.thumb_url && !decodedOriginals.has(asset.url) ? asset.thumb_url : want;
+          img.src = want === asset.url && asset.thumb_url && (asset.animated || !decodedOriginals.has(asset.url)) ? asset.thumb_url : want;
         }
       }
-      const fbBadge = fb === "approve" ? `<div class="item-feedback-badge approve" title="Beğenildi">${ICO.like}</div>`
-        : fb === "reject" ? `<div class="item-feedback-badge reject" title="Beğenilmedi">${ICO.dislike}</div>`
-        : fb === "star" ? `<div class="item-feedback-badge star" title="Yıldızlı">★</div>` : "";
       div.innerHTML = `
-        ${fbBadge}
         ${it.note ? `<div class="item-caption">${escapeHtml(it.note)}</div>` : ""}
         <div class="resize-handle rh-nw" data-item-resize="nw" data-item-id="${it.id}"></div>
         <div class="resize-handle rh-ne" data-item-resize="ne" data-item-id="${it.id}"></div>
@@ -1411,9 +1532,19 @@
         <div class="resize-handle rh-se" data-item-resize="se" data-item-id="${it.id}"></div>
       `;
       div.prepend(img);
-      if (isVideo) { if (img.paused) img.play().catch(() => {}); }
-      else if (want === asset.url) upgradeImg(img, asset.url);
-      el.itemsLayer.appendChild(div);
+      if (isVideo || asset.animated) {
+        // Moving pictures only run while on screen (an IntersectionObserver starts / stops them).
+        if (!isVideo) { img.dataset.animUrl = asset.url; img.dataset.still = asset.thumb_url || ""; }
+        getMediaIO().observe(img);
+      } else if (want === asset.url) upgradeImg(img, asset.url);
+      if (prevMedia.get(it.id) === img) prevMedia.delete(it.id);
+      items.appendChild(div);
+    }
+    el.itemsLayer.appendChild(items);
+    for (const media of prevMedia.values()) {
+      mediaIO?.unobserve(media);
+      if (media.tagName === "VIDEO") media.pause();
+      delete media.dataset.pendingSrc;
     }
   }
 
@@ -1421,58 +1552,6 @@
   // LIKE / DISLIKE  (item.feedback: "approve" = Beğen, "reject" = Beğenme, "star", or absent)
   // =========================================================================
   function fbOf(it) { return String(it.feedback || "").toLowerCase(); }
-
-  function itemMatchesFbFilter(it) {
-    const f = state.fbFilter;
-    if (f === "all") return true;
-    const v = fbOf(it);
-    return f === "none" ? !v : v === f;
-  }
-
-  function fbCounts() {
-    const c = { all: 0, approve: 0, reject: 0, none: 0 };
-    for (const it of state.board.items) {
-      const v = fbOf(it);
-      c.all++;
-      if (v === "approve") c.approve++;
-      else if (v === "reject") c.reject++;
-      else if (!v) c.none++;
-    }
-    return c;
-  }
-
-  function renderFeedbackBar() {
-    const bar = el.fbBar;
-    if (!bar) return;
-    const c = fbCounts();
-    // A filter that no longer matches anything (e.g. after a reset) would show an empty board: fall back.
-    if (state.fbFilter !== "all" && c[state.fbFilter] === 0 && c.all > 0) {
-      state.fbFilter = "all";
-      renderItems();
-    }
-    bar.classList.toggle("hidden", c.all === 0);
-    $("fbCntAll").textContent = String(c.all);
-    $("fbCntApprove").textContent = String(c.approve);
-    $("fbCntReject").textContent = String(c.reject);
-    $("fbCntNone").textContent = String(c.none);
-    bar.querySelectorAll(".fb-seg").forEach((b) => b.classList.toggle("active", b.dataset.fbFilter === state.fbFilter));
-  }
-
-  function setFbFilter(f) {
-    state.fbFilter = f;
-    // Hidden images must not stay selected (a delete/move would hit things the user can't see).
-    for (const id of [...state.selectedItemIds]) {
-      const it = state.board.items.find((x) => x.id === id);
-      if (it && !itemMatchesFbFilter(it)) state.selectedItemIds.delete(id);
-    }
-    renderItems();
-    renderFeedbackBar();
-  }
-  if (el.fbBar) {
-    el.fbBar.querySelectorAll(".fb-seg").forEach((b) => {
-      b.onclick = () => { setFbFilter(b.dataset.fbFilter); b.blur(); };
-    });
-  }
 
   function setFeedback(ids, value) {
     const set = new Set(ids);
@@ -1486,10 +1565,7 @@
     }
     const label = value === "approve" ? "Beğenildi" : value === "reject" ? "Beğenilmedi" : "Beğeni işareti kaldırıldı";
     if (!changed) { toast(`${label} (zaten öyle)`, "info", 1100); return; }
-    // With a filter on, the item may no longer match: drop it from the selection like setFbFilter does.
-    for (const it of targets) if (!itemMatchesFbFilter(it)) state.selectedItemIds.delete(it.id);
     renderItems();
-    renderFeedbackBar();
     state.fbTally[value || "none"] += changed;
     scheduleSave(fbSummary());
     toast(`${label}: ${changed} görsel`, value === "reject" ? "info" : "success", 1300);
@@ -1504,73 +1580,18 @@
     return "Beğeni: " + (p.join(", ") || "güncellendi");
   }
 
-  function setFeedbackOnSelection(value) {
+  // Toggle: if every given image already has this mark it is removed, otherwise all get it.
+  function toggleFeedback(ids, value) {
+    const set = new Set(ids);
+    const targets = state.board.items.filter((x) => set.has(x.id));
+    if (!targets.length) return;
+    setFeedback(ids, targets.every((x) => fbOf(x) === value) ? "" : value);
+  }
+
+  function toggleFeedbackOnSelection(value) {
     const ids = [...state.selectedItemIds];
-    if (!ids.length) { toast("Önce görsel seç (sonra L / D / U)", "info", 1500); return; }
-    setFeedback(ids, value);
-  }
-
-  function frameOfItem(it) { return state.board.frames.find((f) => itemInsideFrame(it, f)) || null; }
-
-  async function resetFeedback({ mode = "all", itemIds = null, frameId = null, scopeLabel = "Tüm pano" } = {}) {
-    const marks = mode === "approve" ? ["approve"] : mode === "reject" ? ["reject"] : ["approve", "reject", "star"];
-    let pool = state.board.items;
-    if (itemIds) { const set = new Set(itemIds); pool = pool.filter((x) => set.has(x.id)); }
-    if (frameId) pool = pool.filter((x) => { const f = frameOfItem(x); return f && f.id === frameId; });
-    const targets = pool.filter((x) => marks.includes(fbOf(x)));
-    if (!targets.length) { toast("Sıfırlanacak işaret yok", "info", 1500); return; }
-    const ok = await showConfirm({
-      title: "Beğenileri sıfırla",
-      message: `${scopeLabel}: ${targets.length} görselin Beğen/Beğenme işareti kaldırılacak. Hepsi işaretsiz olur ve yeniden seçebilirsin. (Ctrl+Z ile geri alınır.)`,
-      okText: "Sıfırla",
-      danger: false,
-    });
-    if (!ok) return;
-    for (const x of targets) delete x.feedback;
-    renderItems();
-    renderFeedbackBar();
-    scheduleSave(`Beğeniler sıfırlandı (${targets.length} görsel)`, true);
-    toast(`Sıfırlandı: ${targets.length} görsel işaretsiz`, "success", 1800);
-  }
-
-  function renderFbResetPopover() {
-    const pop = el.fbResetPopover;
-    pop.innerHTML = "";
-    const head = document.createElement("div");
-    head.className = "popover-head";
-    head.innerHTML = `<span class="popover-label">Beğenileri sıfırla</span>`;
-    pop.appendChild(head);
-    const marked = (list) => list.filter((x) => fbOf(x)).length;
-    const add = (html, count, fn) => {
-      const b = document.createElement("button");
-      b.type = "button";
-      b.className = "popover-item";
-      b.disabled = !count;
-      b.innerHTML = `${html}<span class="item-count">${count}</span>`;
-      b.onclick = () => { closeTopPopovers(); fn(); };
-      pop.appendChild(b);
-    };
-    const selIds = [...state.selectedItemIds];
-    add("<span>Seçili görseller</span>", marked(state.board.items.filter((x) => state.selectedItemIds.has(x.id))),
-      () => resetFeedback({ itemIds: selIds, scopeLabel: "Seçili görseller" }));
-    for (const f of state.board.frames) {
-      const n = marked(state.board.items.filter((x) => { const fr = frameOfItem(x); return fr && fr.id === f.id; }));
-      if (!n) continue;
-      add(`<span class="ctx-sub-dot" style="background:${f.color || "#4ea8de"}"></span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1">${escapeHtml(f.title)}</span>`, n,
-        () => resetFeedback({ frameId: f.id, scopeLabel: `Çerçeve “${f.title}”` }));
-    }
-    const sep = document.createElement("div");
-    sep.className = "popover-sep";
-    pop.appendChild(sep);
-    add("<span>Tüm pano</span>", marked(state.board.items), () => resetFeedback({ scopeLabel: "Tüm pano" }));
-  }
-  if (el.btnFbReset) {
-    el.btnFbReset.onclick = (e) => {
-      e.stopPropagation();
-      const open = el.fbResetPopover.classList.contains("hidden");
-      closeTopPopovers();
-      if (open) { renderFbResetPopover(); el.fbResetPopover.classList.remove("hidden"); }
-    };
+    if (!ids.length) { toast("Önce görsel seç (sonra J = beğen, K = beğenme)", "info", 1500); return; }
+    toggleFeedback(ids, value);
   }
 
   function renderNotes() {
@@ -1602,50 +1623,61 @@
     }
   }
 
-  function renderAssetGrid() {
-    const usedIds = new Set(state.board.items.map((it) => it.asset_id));
-    const q = state.assetSearch.trim().toLowerCase();
-    let projAssetSet = null;
-    if (state.assetFilterMode.startsWith("proj:")) {
-      const pid = state.assetFilterMode.slice(5);
-      const p = (state.projects || []).find((x) => x.id === pid);
-      projAssetSet = new Set((p && p.asset_ids) || []);
+  // Cards in the grid only reflect state that can change without a reload: selection and "already on the board".
+  function refreshAssetGridState() {
+    const used = new Set(state.board.items.map((it) => it.asset_id));
+    for (const card of el.assetGrid.querySelectorAll(".asset-card")) {
+      const id = card.dataset.assetId;
+      card.classList.toggle("selected", state.selectedAssetIds.has(id));
+      const badge = card.querySelector(".asset-onboard-badge");
+      if (used.has(id) && !badge) {
+        const d = document.createElement("div");
+        d.className = "asset-onboard-badge"; d.title = "Panoda mevcut"; d.innerHTML = ICO.check;
+        card.insertBefore(d, card.querySelector(".asset-card-overlay"));
+      } else if (!used.has(id) && badge) badge.remove();
     }
+    updateAssetBulkBar();
+    // "Boşta" depends on the board: when the set of used images changes, the server list is stale.
+    if (state.assetFilterMode === "unused") {
+      const sig = [...used].sort().join(",");
+      if (state.unusedSig !== undefined && state.unusedSig !== sig) restartAssetList(400);
+      state.unusedSig = sig;
+    }
+  }
 
-    const filtered = state.assets.filter((a) => {
-      if (state.assetFilterMode === "unused" && usedIds.has(a.id)) return false;
-      if (state.assetFilterMode.startsWith("cat:")) {
-        if (getAssetCategory(a) !== state.assetFilterMode.slice(4)) return false;
-      } else if (state.assetFilterMode.startsWith("col:")) {
-        if ((a.collection || "") !== state.assetFilterMode.slice(4)) return false;
-      } else if (projAssetSet) {
-        if (!projAssetSet.has(a.id)) return false;
-      }
-      if (q) {
-        const hay = `${a.title || ""} ${a.description || ""} ${a.board_source || ""} ${a.collection || ""} ${(a.tags || []).join(" ")}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
-
-    el.assetCountBadge.textContent = String(filtered.length);
+  function updateAssetBulkBar() {
+    el.assetCountBadge.textContent = String(state.assetsMatched);
     if (state.selectedAssetIds.size > 0) {
       el.assetBulkBar.classList.remove("hidden");
       el.assetSelCount.textContent = `${state.selectedAssetIds.size} seçili`;
     } else {
       el.assetBulkBar.classList.add("hidden");
     }
+  }
 
-    el.assetGrid.innerHTML = "";
-    if (!filtered.length) {
-      el.assetGrid.innerHTML = `<div class="asset-empty">${
-        state.assets.length === 0 ? "Henüz görsel yok." :
-        state.assetFilterMode === "unused" ? "Tüm görseller panoya eklenmiş." : "Sonuç bulunamadı."
-      }</div>`;
-      return;
+  // opts.append = the newly loaded assets: add their cards only (no rebuild of what is already shown).
+  function renderAssetGrid(opts = {}) {
+    const usedIds = new Set(state.board.items.map((it) => it.asset_id));
+    if (state.assetFilterMode === "unused") state.unusedSig = [...usedIds].sort().join(",");
+    const filtered = state.assets;
+    updateAssetBulkBar();
+
+    let list = filtered;
+    if (opts.append) {
+      list = opts.append;
+    } else {
+      el.assetGrid.innerHTML = "";
+      if (!filtered.length) {
+        el.assetGrid.innerHTML = `<div class="asset-empty">${
+          state.assetsTotal === 0 ? "Henüz görsel yok." :
+          state.assetFilterMode === "unused" ? "Tüm görseller panoya eklenmiş." : "Sonuç bulunamadı."
+        }</div>`;
+        return;
+      }
     }
 
-    for (const a of filtered) {
+    const frag = document.createDocumentFragment();
+    for (const a of list) {
       const card = document.createElement("div");
       card.className = "asset-card";
       const onBoard = usedIds.has(a.id);
@@ -1657,7 +1689,7 @@
         ? `<div class="asset-media-tag" title="Video">▶${a.duration ? ` ${Math.floor(a.duration / 60)}:${String(Math.round(a.duration % 60)).padStart(2, "0")}` : ""}</div>`
         : a.animated ? `<div class="asset-media-tag" title="Hareketli görsel">GIF</div>` : "";
       card.innerHTML = `
-        <img src="${a.thumb_url || a.url}" loading="lazy" alt="${escapeHtml(a.title)}" />
+        <img src="${a.thumb_url || a.url}" loading="lazy" decoding="async" alt="${escapeHtml(a.title)}" />
         ${mediaTag}
         ${onBoard ? `<div class="asset-onboard-badge" title="Panoda mevcut">${ICO.check}</div>` : ""}
         <div class="asset-card-overlay">
@@ -1760,14 +1792,17 @@
             state.lastSelectedAssetId = a.id;
           }
         }
-        renderAssetGrid();
+        refreshAssetGridState();
       });
       card.addEventListener("dblclick", () => {
         const c = viewportCenterWorld();
         placeAssetOnBoard(a, c.x, c.y);
       });
-      el.assetGrid.appendChild(card);
+      frag.appendChild(card);
     }
+    el.assetGrid.appendChild(frag);
+    // A short list (or a tall window) may not scroll yet: keep filling until it does or the library ends.
+    if (el.assetGrid.clientHeight > 0 && el.assetGrid.scrollHeight <= el.assetGrid.clientHeight + 700 && state.assets.length < state.assetsMatched) loadMoreAssets();
   }
 
   // =========================================================================
@@ -1809,13 +1844,25 @@
       menu.appendChild(b);
     };
 
-    // Like / dislike / clear for one or many images (same three actions as the L / D / U keys)
+    // Like / dislike: two small thumb buttons side by side. Pressing the active one again removes the mark.
     const addFeedbackButtons = (ids) => {
       const its = state.board.items.filter((k) => ids.includes(k.id));
       const all = (v) => its.length > 0 && its.every((k) => fbOf(k) === v);
-      addBtn(ICO.like, "Beğen", () => setFeedback(ids, "approve"), { active: all("approve"), hint: "L", cls: "ctx-like" });
-      addBtn(ICO.dislike, "Beğenme", () => setFeedback(ids, "reject"), { active: all("reject"), hint: "D", cls: "ctx-dislike" });
-      addBtn(ICO.unmark, "Temizle", () => setFeedback(ids, ""), { hint: "U" });
+      const row = document.createElement("div");
+      row.className = "ctx-fb-pair";
+      const mk = (ico, title, value, cls) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = `ctx-fb-btn2 ${cls}${all(value) ? " active" : ""}`;
+        b.title = title;
+        b.setAttribute("aria-label", title);
+        b.innerHTML = ico;
+        b.onclick = () => { hideContextMenu(); toggleFeedback(ids, value); };
+        row.appendChild(b);
+      };
+      mk(ICO.thumbUp, "Beğen (J)", "approve", "up");
+      mk(ICO.thumbDown, "Beğenme (K)", "reject", "down");
+      menu.appendChild(row);
     };
 
     // Sideways flyout submenu with hover bridge + grace timer so moving mouse sideways never drops it (#2)
@@ -2030,8 +2077,6 @@
       addBtn(ICO.grid, "İçindekileri Diz", () => packFrame(f.id));
       addBtn(ICO.png, "PNG İndir", () => exportPng(f.id));
       addBtn(ICO.fit, "Çerçeveye Odaklan", () => focusFrame(f.id));
-      const markedHere = state.board.items.filter((k) => { const fr = frameOfItem(k); return fr && fr.id === f.id && fbOf(k); }).length;
-      if (markedHere) addBtn(ICO.reset, `Beğenileri Sıfırla (${markedHere})`, () => resetFeedback({ frameId: f.id, scopeLabel: `Çerçeve “${f.title}”` }));
       addSep();
       addBtn(ICO.trash, "Çerçeveyi Sil", () => confirmDeleteSelected(), { danger: true });
       placeContextMenu(x, y);
@@ -2416,6 +2461,7 @@
   }
 
   function placeAssetOnBoard(asset, wx, wy, selectNew = true) {
+    takeAssets([asset]);
     const targetW = 280;
     const ratio = asset.width && asset.height ? asset.height / asset.width : 1;
     const w = targetW;
@@ -2434,6 +2480,7 @@
 
   function placeAssetsGrid(assets, startX, startY, cols = 6) {
     if (!assets.length) return;
+    takeAssets(assets);
     const cellW = 260, gap = 22;
     let x = startX, y = startY, rowMaxH = 0, col = 0;
     clearSelection();
@@ -3130,7 +3177,6 @@
       state.selectedFrameId = null;
       state.selectedNoteId = null;
       for (const it of state.board.items) {
-        if (!itemMatchesFbFilter(it)) continue; // hidden by the like/dislike filter
         if (it.x + it.w >= w1.x && it.x <= w2.x && it.y + it.h >= w1.y && it.y <= w2.y) {
           state.selectedItemIds.add(it.id);
         }
@@ -3191,7 +3237,20 @@
 
     if (op.moved || op.type.startsWith("resize")) {
       renderFrames(); renderFrameJumpList();
-      scheduleSave();
+      let what = "Boyut değişti";
+      if (op.type === "resize-item") what = "Görsel yeniden boyutlandı";
+      else if (op.type === "resize-note") what = "Not yeniden boyutlandı";
+      else if (op.type === "resize-frame") what = "Çerçeve yeniden boyutlandı";
+      else if (op.type === "move-selection") {
+        const parts = [];
+        if (state.selectedItemIds.size) parts.push(`${state.selectedItemIds.size} görsel`);
+        const nn = state.selectedNoteIds.size + (state.selectedNoteId ? 1 : 0);
+        if (nn) parts.push(`${nn} not`);
+        const nf = state.selectedFrameIds.size + (state.selectedFrameId ? 1 : 0);
+        if (nf) parts.push(`${nf} çerçeve`);
+        what = parts.length ? `${parts.join(", ")} taşındı` : "Taşındı";
+      }
+      scheduleSave(what);
     }
   });
 
@@ -3359,7 +3418,7 @@
         if (state.selectedAssetIds.size > 0) {
           state.selectedAssetIds.clear();
           state.lastSelectedAssetId = null;
-          renderAssetGrid();
+          refreshAssetGridState();
         }
       } catch (_) {}
       return;
@@ -4570,14 +4629,14 @@
     inp.onblur = () => finish(true);
   };
 
-  el.assetSearch.oninput = () => { state.assetSearch = el.assetSearch.value; renderAssetGrid(); };
+  el.assetSearch.oninput = () => { state.assetSearch = el.assetSearch.value; restartAssetList(250); };
   el.btnPlaceSelectedAssets.onclick = () => {
     const list = Array.from(state.selectedAssetIds).map((id) => state.assetsById[id]).filter(Boolean);
     if (!list.length) return;
     const c = viewportCenterWorld();
     placeAssetsGrid(list, c.x - 400, c.y - 200, Math.min(5, list.length));
     state.selectedAssetIds.clear();
-    renderAssetGrid();
+    refreshAssetGridState();
   };
   if (el.btnDeleteSelectedAssets) {
     el.btnDeleteSelectedAssets.onclick = async () => {
@@ -4620,7 +4679,7 @@
       }
     };
   }
-  el.btnClearAssetSel.onclick = () => { state.selectedAssetIds.clear(); renderAssetGrid(); };
+  el.btnClearAssetSel.onclick = () => { state.selectedAssetIds.clear(); refreshAssetGridState(); };
 
   async function closeAndSaveProjectModalIfEdit() {
     if (el.projectModal.classList.contains("hidden")) return;
@@ -4676,9 +4735,9 @@
       if (e.key === "Escape") closeLightbox();
       else if (!inText && e.key === "ArrowLeft") el.lbPrevBtn.click();
       else if (!inText && e.key === "ArrowRight") el.lbNextBtn.click();
-      else if (!inText && !e.ctrlKey && !e.metaKey && !e.altKey && ["l", "d", "u"].includes(e.key.toLowerCase())) {
+      else if (!inText && !e.ctrlKey && !e.metaKey && !e.altKey && ["j", "k"].includes(e.key.toLowerCase())) {
         e.preventDefault();
-        lightboxSetFeedback({ l: "approve", d: "reject", u: "" }[e.key.toLowerCase()], false);
+        lightboxSetFeedback(e.key.toLowerCase() === "j" ? "approve" : "reject", true);
       }
       return;
     }
@@ -4716,7 +4775,7 @@
     }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
       e.preventDefault();
-      state.selectedItemIds = new Set(state.board.items.filter(itemMatchesFbFilter).map((x) => x.id));
+      state.selectedItemIds = new Set(state.board.items.map((x) => x.id));
       state.selectedNoteIds = new Set(state.board.notes.map((x) => x.id));
       state.selectedFrameIds = new Set(state.board.frames.map((x) => x.id));
       state.selectedFrameId = null;
@@ -4748,15 +4807,12 @@
     } else if (e.key === "0") {
       state.board.viewport.zoom = 1;
       applyViewportTransform();
-    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "l") {
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "j") {
       e.preventDefault();
-      setFeedbackOnSelection("approve");
-    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "d") {
+      toggleFeedbackOnSelection("approve");
+    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "k") {
       e.preventDefault();
-      setFeedbackOnSelection("reject");
-    } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "u") {
-      e.preventDefault();
-      setFeedbackOnSelection("");
+      toggleFeedbackOnSelection("reject");
     } else if (e.key === "Tab") {
       e.preventDefault();
       setDrawerCollapsed(!el.leftDrawerWrap.classList.contains("collapsed"));
@@ -4773,11 +4829,11 @@
   async function init() {
     try {
       await loadHealth();
-      await loadAssets();
-      await loadProjects();
+      await Promise.all([loadAssets(), loadProjects()]);
       requestAnimationFrame(() => requestAnimationFrame(() => fitAll()));
     } finally {
       if (el.bootSplash) el.bootSplash.classList.add("done");
+      try { performance.mark("rb-init-done"); } catch (_) {}
     }
   }
   init();

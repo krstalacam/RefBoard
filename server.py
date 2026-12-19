@@ -301,59 +301,142 @@ def _probe_animated(path: Path) -> bool:
         return False
 
 
-def _prune_missing_assets() -> list[dict]:
-    """Removes library entries whose original image file no longer exists on disk,
-    and regenerates missing thumbnails when the original still exists."""
+_LAST_PRUNE = 0.0
+PRUNE_EVERY_S = 300
+_PRUNE_RUNNING = False
+
+
+def _prune_missing_assets(force: bool = False) -> list[dict]:
+    """Removes library entries whose original image file no longer exists on disk, regenerates missing
+    thumbnails and fills in the `animated` flag of older entries. It stats every file, so the slow part runs
+    WITHOUT the data lock and only when due (a library can hold 100k images)."""
+    global _LAST_PRUNE
+    if not force and time.time() - _LAST_PRUNE < PRUNE_EVERY_S:
+        return load_assets()
+    _LAST_PRUNE = time.time()
+    snapshot = list(load_assets())
+    gone: set[str] = set()
+    flags: dict[str, dict] = {}
+    for a in snapshot:
+        fname = a.get("filename") or ""
+        orig = ASSETS_DIR / fname if fname else None
+        if not orig or not orig.is_file():
+            gone.add(a["id"])
+            continue
+        tname = a.get("thumb_filename") or ""
+        if tname and not (THUMBS_DIR / tname).is_file():
+            try:
+                from PIL import Image
+                with Image.open(orig) as im:
+                    im = im.convert("RGB")
+                    im.thumbnail((420, 420), Image.Resampling.LANCZOS)
+                    THUMBS_DIR.mkdir(parents=True, exist_ok=True)
+                    im.save(THUMBS_DIR / tname, "JPEG", quality=82, optimize=True)
+            except Exception:
+                pass
+        if "animated" not in a:
+            flags[a["id"]] = {"animated": _probe_animated(orig), "kind": a.get("kind") or "image"}
+    if not gone and not flags:
+        return load_assets()
     with DATA_LOCK:
-        assets = _read_json(ASSETS_INDEX_FILE, {"assets": []}).get("assets", [])
+        current = load_assets()
         kept = []
-        changed = False
-        for a in assets:
-            fname = a.get("filename") or ""
-            tname = a.get("thumb_filename") or ""
-            orig = ASSETS_DIR / fname if fname else None
-            if not orig or not orig.is_file():
-                changed = True
+        for a in current:
+            filename = a.get("filename")
+            if a["id"] in gone and (not filename or not (ASSETS_DIR / filename).is_file()):
+                tname = a.get("thumb_filename") or ""
                 if tname:
-                    tp = THUMBS_DIR / tname
                     try:
-                        if tp.exists():
-                            tp.unlink()
+                        (THUMBS_DIR / tname).unlink(missing_ok=True)
                     except Exception:
                         pass
                 continue
-            if tname:
-                tp = THUMBS_DIR / tname
-                if not tp.is_file():
-                    try:
-                        from PIL import Image
-                        with Image.open(orig) as im:
-                            im = im.convert("RGB")
-                            im.thumbnail((420, 420), Image.Resampling.LANCZOS)
-                            THUMBS_DIR.mkdir(parents=True, exist_ok=True)
-                            im.save(tp, "JPEG", quality=82, optimize=True)
-                    except Exception:
-                        pass
-            if "animated" not in a:
-                a["animated"] = _probe_animated(orig)
-                a.setdefault("kind", "image")
-                changed = True
+            f = flags.get(a["id"])
+            if f and "animated" not in a:
+                a.update(f)
             kept.append(a)
-        if changed:
-            save_assets(kept)
+        save_assets(kept)
         return kept
 
 
+def _prune_in_background() -> None:
+    """Started by the library listing: never makes a request wait for the file checks."""
+    global _PRUNE_RUNNING
+    if _PRUNE_RUNNING or time.time() - _LAST_PRUNE < PRUNE_EVERY_S:
+        return
+    _PRUNE_RUNNING = True
+
+    def run():
+        global _PRUNE_RUNNING
+        try:
+            _prune_missing_assets()
+        except Exception:
+            pass
+        finally:
+            _PRUNE_RUNNING = False
+
+    threading.Thread(target=run, daemon=True, name="refboard-prune").start()
+
+
+_ASSETS_CACHE: dict[str, Any] = {"sig": None, "list": []}
+_ASSET_VIEW: dict[str, Any] = {"rev": -1, "sorted": [], "by_id": {}, "facets": {}}
+
+
+def _assets_sig():
+    try:
+        st = ASSETS_INDEX_FILE.stat()
+        return (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return None
+
+
 def load_assets() -> list[dict]:
+    """The library list, parsed once and reused until the file changes (a 100k-image index is ~50 MB of JSON).
+    Callers that change entries must save_assets(...) afterwards, as before."""
     with DATA_LOCK:
-        return _read_json(ASSETS_INDEX_FILE, {"assets": []}).get("assets", [])
+        sig = _assets_sig()
+        if sig is not None and sig == _ASSETS_CACHE["sig"]:
+            return _ASSETS_CACHE["list"]
+        lst = _read_json(ASSETS_INDEX_FILE, {"assets": []}).get("assets", [])
+        _ASSETS_CACHE["sig"], _ASSETS_CACHE["list"] = sig, lst
+        return lst
 
 
 def save_assets(assets: list[dict]) -> None:
     global ASSETS_REV
     with DATA_LOCK:
         _atomic_write_json(ASSETS_INDEX_FILE, {"assets": assets})
+        _ASSETS_CACHE["sig"], _ASSETS_CACHE["list"] = _assets_sig(), assets
         ASSETS_REV += 1
+
+
+def _asset_category(a: dict) -> str:
+    src = str(a.get("source_url") or "").lower()
+    if a.get("board_source") or "pinterest." in src or "pin.it/" in src:
+        return "pinterest"
+    if src.startswith("http://") or src.startswith("https://"):
+        return "web"
+    return "local"
+
+
+def _asset_view() -> dict:
+    """Newest-first order, id index and filter chips of the library, rebuilt only when it changed."""
+    global _ASSET_VIEW
+    with DATA_LOCK:
+        v = _ASSET_VIEW
+        assets = load_assets()
+        if v["rev"] != ASSETS_REV or v.get("n") != len(assets) or v.get("sig") != _ASSETS_CACHE["sig"]:
+            v = {
+                "sorted": sorted(assets, key=lambda a: str(a.get("created_at") or ""), reverse=True),
+                "by_id": {a["id"]: a for a in assets},
+                "facets": {
+                    "categories": sorted({_asset_category(a) for a in assets}),
+                    "collections": sorted({a["collection"] for a in assets if a.get("collection")}, key=lambda c: c.lower()),
+                },
+                "rev": ASSETS_REV, "n": len(assets), "sig": _ASSETS_CACHE["sig"],
+            }
+            _ASSET_VIEW = v
+        return v
 
 
 def register_or_get_asset(
@@ -608,6 +691,7 @@ def _apply_history_index(project_id: str, new_index: Optional[int] = None, step:
                 raise HTTPException(status_code=400, detail="İleri alınacak işlem yok.")
         if not entries or new_index < 0 or new_index >= len(entries):
             raise HTTPException(status_code=400, detail="Geri/ileri alınacak geçmiş adımı yok.")
+        old_index = int(hist.get("index", len(entries) - 1))
         board = _read_json(bp, _blank_board())
         snap = _load_snapshot(project_id, entries[new_index])
         board["frames"] = snap.get("frames", [])
@@ -625,6 +709,8 @@ def _apply_history_index(project_id: str, new_index: Optional[int] = None, step:
             "history_index": new_index,
             "history_total": len(entries),
             "entry": entries[new_index],
+            # What an undo took back (the step that was current before) / what a redo re-applied (= entry).
+            "from_entry": entries[old_index] if 0 <= old_index < len(entries) else entries[new_index],
         }
 
 
@@ -1930,9 +2016,24 @@ def api_list_assets(
     tag: str = Query(default=""),
     board: str = Query(default=""),
     collection: str = Query(default=""),
+    category: str = Query(default="", description="pinterest | web | local"),
+    project: str = Query(default="", description="only assets used in this project"),
+    unused_in: str = Query(default="", description="only assets NOT used in this project"),
+    ids: str = Query(default="", description="comma separated asset ids (exact lookup)"),
+    offset: int = Query(default=0, ge=0),
+    limit: int = Query(default=0, ge=0, le=2000, description="0 = everything (old behaviour)"),
 ):
-    all_assets = _prune_missing_assets()
-    assets = list(all_assets)
+    """Library listing, newest first. With `limit` it is paged (the app loads 200 at a time);
+    filtering, search and counting all happen here so the app never needs the whole library."""
+    _prune_in_background()
+    view = _asset_view()
+    total = len(view["sorted"])
+    if ids.strip():
+        by_id = view["by_id"]
+        picked = [by_id[i] for i in dict.fromkeys(x.strip() for x in ids.split(",")) if i in by_id]
+        return {"assets": picked, "total": total, "matched": len(picked), "offset": 0, "limit": len(picked),
+                "assets_rev": view["rev"], "facets": view["facets"]}
+    assets = view["sorted"]
     ql = q.strip().lower()
     if ql:
         assets = [
@@ -1952,18 +2053,34 @@ def api_list_assets(
     if collection:
         cl = collection.strip().lower()
         assets = [a for a in assets if (a.get("collection") or "").lower() == cl]
-
-    all_boards = sorted({a["board_source"] for a in all_assets if a.get("board_source")})
-    all_collections = sorted({a["collection"] for a in all_assets if a.get("collection")})
-    all_tags = sorted({t for a in all_assets for t in (a.get("tags") or []) if t})
-    return {
-        "assets": assets,
-        "total": len(all_assets),
-        "boards": all_boards,
-        "collections": all_collections,
-        "tags": all_tags,
-        "assets_rev": ASSETS_REV,
+    if category:
+        assets = [a for a in assets if _asset_category(a) == category]
+    for pid, keep in ((project, True), (unused_in, False)):
+        if pid:
+            b = _read_json(get_board_path(pid), {}) if _safe_project_dir_ok(pid) else {}
+            used = {it.get("asset_id") for it in b.get("items") or []}
+            assets = [a for a in assets if (a["id"] in used) == keep]
+    matched = len(assets)
+    if limit:
+        assets = assets[offset:offset + limit]
+    out = {
+        "assets": assets, "total": total, "matched": matched, "offset": offset, "limit": limit,
+        "assets_rev": view["rev"], "facets": view["facets"],
     }
+    if not limit:  # old callers (CLI) also got these lists
+        all_assets = view["sorted"]
+        out["boards"] = sorted({a["board_source"] for a in all_assets if a.get("board_source")})
+        out["collections"] = view["facets"]["collections"]
+        out["tags"] = sorted({t for a in all_assets for t in (a.get("tags") or []) if t})
+    return out
+
+
+def _safe_project_dir_ok(project_id: str) -> bool:
+    try:
+        _safe_project_dir(project_id)
+        return True
+    except Exception:
+        return False
 
 
 @app.post("/api/assets/upload")

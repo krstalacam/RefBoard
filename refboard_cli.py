@@ -336,6 +336,16 @@ def cmd_assets(args):
         _sheet([a["id"] for a in assets[:60]], cell=args.cell or 200, meta=args.meta)
 
 
+def _assets_by_id(ids) -> dict:
+    """Only the library entries the board uses (the whole library can be 100k entries)."""
+    ids = list(dict.fromkeys(i for i in ids if i))
+    out: dict = {}
+    for k in range(0, len(ids), 150):
+        for a in _req("GET", "/api/assets", params={"ids": ",".join(ids[k:k + 150])})["assets"]:
+            out[a["id"]] = a
+    return out
+
+
 def _item_flags(it: dict) -> str:
     flags = []
     if it.get("is_primary"):
@@ -396,7 +406,7 @@ def _match_where(it: dict, expr: str, is_unassigned: bool = False) -> bool:
 def cmd_board(args):
     pid = _project(args)
     b = _req("GET", f"/api/projects/{pid}/board")["board"]
-    assets = {a["id"]: a for a in _req("GET", "/api/assets")["assets"]}
+    assets = _assets_by_id(it.get("asset_id") for it in b.get("items") or [])
     frames, items = b.get("frames") or [], b.get("items") or []
     notes, arrows = b.get("notes") or [], b.get("arrows") or []
 
@@ -489,7 +499,7 @@ def cmd_board(args):
 def cmd_items(args):
     pid = _project(args)
     b = _req("GET", f"/api/projects/{pid}/board")["board"]
-    assets = {a["id"]: a for a in _req("GET", "/api/assets")["assets"]}
+    assets = _assets_by_id(it.get("asset_id") for it in b.get("items") or [])
     frames = b.get("frames") or []
 
     def frame_of(it):
@@ -1006,12 +1016,12 @@ def cmd_history(args):
 
 def cmd_undo(args):
     res = _req("POST", f"/api/projects/{_project(args)}/undo")
-    print(f"Geri alındı -> #{res['history_index']}: {res['entry']['summary']}")
+    print(f"Geri alındı: {(res.get('from_entry') or res['entry'])['summary']} (şimdi #{res['history_index']})")
 
 
 def cmd_redo(args):
     res = _req("POST", f"/api/projects/{_project(args)}/redo")
-    print(f"İleri alındı -> #{res['history_index']}: {res['entry']['summary']}")
+    print(f"İleri alındı: {res['entry']['summary']} (şimdi #{res['history_index']})")
 
 
 def cmd_register(args):

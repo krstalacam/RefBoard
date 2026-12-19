@@ -39,11 +39,12 @@ Don't re-run `board`/`snapshot` every turn — the ids you created are in your c
 - Look closely at anything: `view <id…>`, `view sel`, `view --region x,y,w,h` (`--max-dim 600` = cheaper).
 
 ## Likes — what the user approved / rejected
-The user marks pictures in the app (right click → **Beğen** / **Beğenme** / **Temizle**, keys `L` `D` `U`) instead of sending you screenshots.
+The user marks pictures in the app (two thumb buttons at the top of the right-click menu, or keys `J` = liked / `K` = disliked; pressing the same mark again removes it) instead of sending you screenshots.
+The app has no filter or reset buttons for this: **you** list, filter and reset marks with the commands below.
 A mark belongs to the board item: `feedback` = `approve` (liked), `reject` (disliked), `star`, or none. Learn from the liked ones, avoid what was disliked.
 - `likes -p <id>` → counts (board + per frame, cheap). `likes -p <id> --liked | --disliked | --unrated | --starred [--frame <fid>] [--per 25] [--page N]` → item list (item id, asset id, title, frame, note) **and one contact-sheet PNG per page** (25 pictures each, frame name under every picture; 100 likes = 4 pages). Open the PNGs, not each image.
 - When the user says "I liked some / look at what I picked" → `likes` first; "what did I just mark?" → `changes -p <id>` (it ends with a "Beğeni: …" line).
-- `like|dislike|unlike <item_id…>` set marks yourself. `feedback-reset [--liked|--disliked|--all] [--frame <fid>]` clears them (undoable); reset only when the user asks.
+- `like|dislike|unlike <item_id…>` set marks yourself. `feedback-reset [--liked|--disliked|--all] [--frame <fid>]` clears them (undoable); reset when the user asks (e.g. "I accepted those, start over") — it is the only way to reset.
 - Also: `board --json` (item `feedback`, per-frame `feedback_counts`), `board --where feedback=approve|reject|none`, `items --feedback approve|reject|none`, `assets -p <id> --liked|--disliked`, `export-brief` (liked/disliked flags).
 - GIF, animated WebP and short videos (`.mp4`, `.webm`, ≤ 200 MB) import with `import-file` / drag-drop and play in the app; in sheets and PNGs a video shows one still frame (tagged VİDEO).
 

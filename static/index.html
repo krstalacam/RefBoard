@@ -108,26 +108,6 @@
 
     <!-- TOP-RIGHT FLOATING BAR: PINTEREST-RED IMPORT, EXPORT, 3-DOT MENU -->
     <div class="float-bar float-top-right">
-      <!-- LIKE / DISLIKE FILTER: shows how many images are marked; click to show only those -->
-      <div id="fbBar" class="fb-bar hidden" role="group" aria-label="Beğeni süzgeci">
-        <button class="fb-seg active" data-fb-filter="all" type="button" title="Hepsi"><span class="lbl">Hepsi</span><b id="fbCntAll">0</b></button>
-        <button class="fb-seg fb-approve" data-fb-filter="approve" type="button" title="Beğenilenler">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-          <span class="lbl">Beğenilen</span><b id="fbCntApprove">0</b>
-        </button>
-        <button class="fb-seg fb-reject" data-fb-filter="reject" type="button" title="Beğenilmeyenler">
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
-          <span class="lbl">Beğenilmeyen</span><b id="fbCntReject">0</b>
-        </button>
-        <button class="fb-seg" data-fb-filter="none" type="button" title="İşaretsiz"><span class="lbl">İşaretsiz</span><b id="fbCntNone">0</b></button>
-        <div class="popover-anchor">
-          <button id="btnFbReset" class="icon-btn-sm" type="button" title="Beğenileri sıfırla" aria-label="Beğenileri sıfırla">
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
-          </button>
-          <div id="fbResetPopover" class="popover-panel popover-right hidden"></div>
-        </div>
-        <div class="bar-sep"></div>
-      </div>
       <button id="btnOpenImport" class="icon-btn btn-pinterest" type="button" aria-label="İçe Aktar">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
       </button>
@@ -170,7 +150,7 @@
             <div class="sc-row"><span>Serbest Boyut</span><kbd>Shift + Köşe</kbd></div>
             <div class="sc-row"><span>Sığdır / Diz</span><span><kbd>F</kbd> / <kbd>P</kbd></span></div>
             <div class="sc-row"><span>Geri / İleri</span><span><kbd>Ctrl+Z</kbd> / <kbd>Y</kbd></span></div>
-            <div class="sc-row"><span>Beğen / Beğenme / Temizle</span><span><kbd>L</kbd> / <kbd>D</kbd> / <kbd>U</kbd></span></div>
+            <div class="sc-row"><span>Beğen / Beğenme</span><span><kbd>J</kbd> / <kbd>K</kbd></span></div>
             <div class="sc-row"><span>Kütüphane</span><kbd>Tab</kbd></div>
           </div>
         </div>
@@ -596,12 +576,8 @@
       <div class="lightbox-topbar">
         <div class="lightbox-title" id="lbTitle">Görsel</div>
         <div class="lightbox-actions">
-          <button id="lbLikeBtn" class="pill-btn lb-fb lb-like" type="button" title="Beğen (L)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>Beğen
-          </button>
-          <button id="lbDislikeBtn" class="pill-btn lb-fb lb-dislike" type="button" title="Beğenme (D)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>Beğenme
-          </button>
+          <button id="lbLikeBtn" class="pill-btn lb-fb lb-like" type="button" title="Beğen (J)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10v11H3V10z"/><path d="M7 10l4-8a2.5 2.5 0 0 1 2.5 2.5V8H20a2 2 0 0 1 2 2.3l-1.4 8A2 2 0 0 1 18.6 20H7"/></svg></button>
+          <button id="lbDislikeBtn" class="pill-btn lb-fb lb-dislike" type="button" title="Beğenme (K)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 14V3h4v11z"/><path d="M17 14l-4 8a2.5 2.5 0 0 1-2.5-2.5V16H4a2 2 0 0 1-2-2.3l1.4-8A2 2 0 0 1 5.4 4H17"/></svg></button>
           <button id="lbPrimaryBtn" class="pill-btn" type="button" title="Ana Referans">★</button>
           <a id="lbSourceLink" class="pill-btn hidden" target="_blank" rel="noopener" title="Kaynak Bağlantı">↗</a>
           <button id="lbCloseBtn" class="icon-btn" type="button">
