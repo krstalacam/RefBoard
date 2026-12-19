@@ -2891,14 +2891,7 @@
     vp.x = mx - ((mx - vp.x) / oldZoom) * newZoom;
     vp.y = my - ((my - vp.y) / oldZoom) * newZoom;
     vp.zoom = newZoom;
-    // A wheel turn changes the viewport origin. Continue dragging from the zoomed origin.
-    if (dragOp?.type === "pan") {
-      dragOp.startX = e.clientX;
-      dragOp.startY = e.clientY;
-      dragOp.origX = vp.x;
-      dragOp.origY = vp.y;
-      dragOp.moved = true;
-    }
+    if (dragOp?.type === "pan") dragOp.moved = true;
     noteCanvasMotion();
     queueViewportTransform();
   }, { passive: false });
@@ -2921,12 +2914,16 @@
       if (sel && sel.rangeCount) sel.removeAllRanges();
     }
 
+    // Keep the original pan when the left button clicks a zoom control.
+    if (dragOp?.type === "pan") return;
+
     // Pan: middle, right, or Space + left
     if (e.button === 1 || e.button === 2 || (e.button === 0 && state.spaceDown)) {
       dragOp = {
         type: "pan", button: e.button,
         startX: e.clientX, startY: e.clientY,
-        origX: state.board.viewport.x, origY: state.board.viewport.y,
+        lastX: e.clientX, lastY: e.clientY,
+        pixelRatio: window.devicePixelRatio, eventPixelRatio: window.devicePixelRatio,
         moved: false, target: e.target,
       };
       el.viewport.classList.add("panning");
@@ -3119,6 +3116,14 @@
   window.addEventListener("mousemove", (e) => {
     state.lastMouseClient = { x: e.clientX, y: e.clientY };
     if (!dragOp && !drawerResizeOp) return;
+    if (dragOp?.type === "pan") {
+      const mask = [1, 4, 2][dragOp.button];
+      if (!(e.buttons & mask)) {
+        cancelPan();
+        return;
+      }
+      dragOp.eventPixelRatio = window.devicePixelRatio;
+    }
     dragEvent = e;
     if (!dragFrame) dragFrame = requestAnimationFrame(flushDragMove);
   });
@@ -3138,10 +3143,19 @@
     noteCanvasMotion();
 
     if (dragOp.type === "pan") {
-      const dx = e.clientX - dragOp.startX, dy = e.clientY - dragOp.startY;
-      if (Math.hypot(dx, dy) > 4) dragOp.moved = true;
-      state.board.viewport.x = dragOp.origX + dx;
-      state.board.viewport.y = dragOp.origY + dy;
+      const op = dragOp;
+      // A page zoom changes client coordinates. Start the next delta in that coordinate space.
+      if (op.pixelRatio !== op.eventPixelRatio) {
+        op.pixelRatio = op.eventPixelRatio;
+        op.startX = op.lastX = e.clientX;
+        op.startY = op.lastY = e.clientY;
+        return;
+      }
+      if (Math.hypot(e.clientX - op.startX, e.clientY - op.startY) > 4) op.moved = true;
+      state.board.viewport.x += e.clientX - op.lastX;
+      state.board.viewport.y += e.clientY - op.lastY;
+      op.lastX = e.clientX;
+      op.lastY = e.clientY;
       applyViewportTransform();
       return;
     }
@@ -3373,13 +3387,14 @@
     }
   });
 
-  window.addEventListener("blur", () => {
+  function cancelPan() {
     if (dragOp?.type !== "pan") return;
     flushDragMove();
     dragOp = null;
     el.viewport.classList.remove("panning");
     scheduleCanvasIdle();
-  });
+  }
+  window.addEventListener("blur", cancelPan);
 
   window.addEventListener("resize", () => {
     if (canvasMoving) return;
@@ -4809,6 +4824,7 @@
   el.btnRedo.onclick = () => redo();
   el.btnFitAll.onclick = () => fitAll();
   function setZoomCentered(targetZoom) {
+    if (dragOp?.type === "pan") flushDragMove();
     const clamped = Math.max(0.07, Math.min(8.0, targetZoom));
     const rect = el.viewport.getBoundingClientRect();
     const cx = rect.width / 2, cy = rect.height / 2;
