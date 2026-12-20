@@ -449,37 +449,23 @@ def render_board_png(
             if item_op < 0.995:
                 a_ch = im.getchannel("A").point(lambda p: int(p * max(0.05, min(1.0, item_op))))
                 im.putalpha(a_ch)
+            fb = (it.get("feedback") or "").strip().lower()
+            if fb == "reject":
+                alpha_ch = im.getchannel("A")
+                dimmed = Image.blend(im.convert("RGB"), Image.new("RGB", im.size, (12, 13, 18)), 0.55)
+                im = dimmed.convert("RGBA")
+                im.putalpha(alpha_ch)
             px, py = tx(it["x"]), ty(it["y"])
             _paste_clipped(canvas, im, px, py)
 
             if it.get("is_primary"):
                 draw_main.rectangle([px, py, px + w_px, py + h_px], outline=(240, 185, 58, 255), width=max(2, int(3.5 * eff_scale)))
 
-            fb = (it.get("feedback") or "").strip().lower()
             if fb in ("approve", "reject", "star"):
-                fb_col = {"approve": (22, 163, 74, 235), "reject": (220, 38, 38, 235), "star": (234, 179, 8, 240)}[fb]
-                bs = max(18, int(22 * eff_scale))
-                bx0, by0 = px + w_px - bs - 4, py + 4
-                draw_main.rounded_rectangle([bx0, by0, bx0 + bs, by0 + bs], radius=max(4, bs // 4), fill=fb_col)
-                sw = max(2, bs // 8)
-                if fb == "approve":
-                    draw_main.line([
-                        (bx0 + bs * 0.24, by0 + bs * 0.54),
-                        (bx0 + bs * 0.44, by0 + bs * 0.72),
-                        (bx0 + bs * 0.78, by0 + bs * 0.30),
-                    ], fill=(255, 255, 255, 255), width=sw, joint="curve")
-                elif fb == "reject":
-                    m = bs * 0.28
-                    draw_main.line([(bx0 + m, by0 + m), (bx0 + bs - m, by0 + bs - m)], fill=(255, 255, 255, 255), width=sw)
-                    draw_main.line([(bx0 + bs - m, by0 + m), (bx0 + m, by0 + bs - m)], fill=(255, 255, 255, 255), width=sw)
-                else:
-                    cx, cy, r1, r2 = bx0 + bs * 0.5, by0 + bs * 0.52, bs * 0.34, bs * 0.15
-                    pts = []
-                    for k in range(10):
-                        ang = math.radians(-90 + k * 36)
-                        r = r1 if k % 2 == 0 else r2
-                        pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
-                    draw_main.polygon(pts, fill=(255, 255, 255, 255))
+                # Match the live UI: clean colored border around the card (never stamp checkmark badges over artwork).
+                fb_col = {"approve": (34, 197, 94, 230), "reject": (239, 68, 68, 220), "star": (234, 179, 8, 225)}[fb]
+                bw = max(2, int(3.0 * eff_scale))
+                draw_main.rectangle([px, py, px + w_px, py + h_px], outline=fb_col, width=bw)
 
             caption = (it.get("note") or "").strip()
             if caption:
@@ -624,31 +610,7 @@ def render_contact_sheet(
     return out.getvalue()
 
 
-_FB_COLORS = {"approve": (22, 163, 74), "reject": (220, 38, 38), "star": (234, 179, 8)}
-_FB_WORDS = {"approve": "beğenildi", "reject": "beğenilmedi", "star": "yıldızlı", "": "işaretsiz"}
-
-
-def _draw_fb_mark(draw: ImageDraw.ImageDraw, x: int, y: int, size: int, fb: str) -> None:
-    """Badge with a tick / cross / star drawn from lines (no dependency on font glyphs)."""
-    col = _FB_COLORS.get(fb)
-    if not col:
-        return
-    draw.rounded_rectangle([x, y, x + size, y + size], radius=max(4, size // 4), fill=col + (235,))
-    p = size / 100.0
-    lw = max(2, int(size * 0.11))
-    if fb == "approve":
-        draw.line([(x + 24 * p, y + 54 * p), (x + 43 * p, y + 72 * p), (x + 77 * p, y + 30 * p)], fill=(255, 255, 255), width=lw, joint="curve")
-    elif fb == "reject":
-        draw.line([(x + 28 * p, y + 28 * p), (x + 72 * p, y + 72 * p)], fill=(255, 255, 255), width=lw)
-        draw.line([(x + 72 * p, y + 28 * p), (x + 28 * p, y + 72 * p)], fill=(255, 255, 255), width=lw)
-    else:
-        cx, cy, r1, r2 = x + 50 * p, y + 53 * p, 30 * p, 13 * p
-        pts = []
-        for k in range(10):
-            ang = -math.pi / 2 + k * math.pi / 5
-            r = r1 if k % 2 == 0 else r2
-            pts.append((cx + r * math.cos(ang), cy + r * math.sin(ang)))
-        draw.polygon(pts, fill=(24, 24, 24))
+_FB_COLORS = {"approve": (34, 197, 94), "reject": (239, 68, 68), "star": (234, 179, 8)}
 
 
 def render_item_sheet(
@@ -658,9 +620,9 @@ def render_item_sheet(
     cols: int = 5,
     title: str = "",
 ) -> bytes:
-    """Contact sheet of board ITEMS (not library assets). Each entry:
-    {asset, item_id, frame_title, feedback, note}. Under every picture: item id, mark and frame name."""
-    gap, lab_h = 8, 56
+    """Clean contact sheet of board ITEMS (no checkmark stickers, no repeated status/frame clutter).
+    Each cell shows the unobstructed picture and a single compact item_id line underneath."""
+    gap, lab_h = 8, 20
     head_h = 30 if title else 0
     cols = max(1, min(cols, len(entries) or 1))
     rows = max(1, -(-len(entries) // cols))
@@ -670,13 +632,15 @@ def render_item_sheet(
     draw = ImageDraw.Draw(sheet)
     font = _load_font(12, bold=True)
     small = _load_font(11, bold=False)
+    fb_set = {(e.get("feedback") or "").strip().lower() for e in entries}
+    mixed_fb = len(fb_set) > 1
     if title:
         draw.rounded_rectangle([gap, gap // 2, W - gap, head_h - 2], radius=6, fill=(28, 32, 46))
         draw.text((gap + 10, gap // 2 + 4), title, fill=(226, 232, 240), font=_load_font(14, bold=True))
     for i, e in enumerate(entries):
         x = gap + (i % cols) * (cell + gap)
         y = head_h + gap + (i // cols) * (cell + lab_h + gap)
-        a, fb = e["asset"], (e.get("feedback") or "")
+        a, fb = e["asset"], (e.get("feedback") or "").strip().lower()
         try:
             im = _open_scaled(a, assets_dir, cell, cell)
             if im is not None:
@@ -693,17 +657,10 @@ def render_item_sheet(
         elif a.get("animated"):
             draw.rounded_rectangle([x + 4, y + 4, x + 40, y + 22], radius=4, fill=(10, 11, 15))
             draw.text((x + 9, y + 6), "GIF", fill=(147, 197, 253), font=small)
-        _draw_fb_mark(draw, x + cell - 30, y + 4, 26, fb)
+        if mixed_fb and fb in _FB_COLORS:
+            draw.rectangle([x, y, x + cell - 1, y + cell - 1], outline=_FB_COLORS[fb], width=2)
         draw.rectangle([x, y + cell, x + cell, y + cell + lab_h], fill=(24, 26, 36))
-        word = _FB_WORDS.get(fb, "")
-        ww = int(draw.textlength(word, font=small))
-        draw.text((x + cell - ww - 5, y + cell + 4), word, fill=_FB_COLORS.get(fb, (148, 163, 184)), font=small)
-        draw.text((x + 4, y + cell + 3), _fit_line(draw, e["item_id"], font, max(20, cell - ww - 16)), fill=(235, 238, 245), font=font)
-        draw.text((x + 4, y + cell + 20), _fit_line(draw, e.get("frame_title") or "çerçeve dışı", small, cell - 8),
-                  fill=(140, 200, 255), font=small)
-        note = (e.get("note") or a.get("title") or "").strip()
-        if note:
-            draw.text((x + 4, y + cell + 36), _fit_line(draw, note, small, cell - 8), fill=(148, 163, 184), font=small)
+        draw.text((x + 4, y + cell + 3), _fit_line(draw, e["item_id"], font, cell - 8), fill=(235, 238, 245), font=font)
     out = io.BytesIO()
     sheet.save(out, format="PNG", compress_level=6)
     return out.getvalue()

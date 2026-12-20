@@ -1051,7 +1051,7 @@ def cmd_likes(args):
         path.write_bytes(data)
         result["sheets"].append(str(path.resolve()))
         if not args.json:
-            print(f"Sayfa {pg}/{pages} ({len(items)} görsel, altında çerçeve adı): {path.resolve()}")
+            print(f"Sayfa {pg}/{pages} ({len(items)} görsel): {path.resolve()}")
     if args.json:
         return _emit(result)
     if not args.page and pages > len(wanted):
