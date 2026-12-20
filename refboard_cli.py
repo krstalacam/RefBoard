@@ -29,13 +29,126 @@ import tempfile
 import time
 from pathlib import Path
 
-import requests
+try:
+    import requests  # in RefBoard's own runtime; a copy in a skill folder may run on a bare Python
+except ImportError:
+    requests = None
 
 BASE_DIR = Path(__file__).resolve().parent
-# Installed: app\<ver>\refboard_cli.py, data lives in the install root next to current.txt.
-HOME_DIR = BASE_DIR.parent.parent if (BASE_DIR.parent.name == "app" and (BASE_DIR.parent.parent / "current.txt").exists()) else BASE_DIR
-ASSETS_DIR = HOME_DIR / "data" / "assets"
+
+
+def _read_location() -> dict:
+    """refboard.json: written by the server next to the CLI copy it puts in each agent's skill folder
+    (some agent shells can't see the install folder, but they always see their skills)."""
+    try:
+        # utf-8-sig: Windows PowerShell 5 writes a BOM when someone edits the file by hand.
+        info = json.loads((BASE_DIR / "refboard.json").read_text(encoding="utf-8-sig"))
+        return info if isinstance(info, dict) and info.get("app") == "refboard" else {}
+    except Exception:
+        return {}
+
+
+LOCATION = _read_location()
+
+
+def _find_home() -> Path:
+    # Installed: app\<ver>\refboard_cli.py, data lives in the install root next to current.txt.
+    if BASE_DIR.parent.name == "app" and (BASE_DIR.parent.parent / "current.txt").exists():
+        return BASE_DIR.parent.parent
+    home = Path(LOCATION["home"]) if LOCATION.get("home") else None
+    try:
+        if home and (home / "data").is_dir():
+            return home
+    except OSError:
+        pass
+    return BASE_DIR
+
+
+HOME_DIR = _find_home()
+# File paths shown to the agent: the real install even when this shell can't see it (a copy in a
+# skill folder) — the agent's own file tools often can.
+DATA_HOME = HOME_DIR if HOME_DIR != BASE_DIR or not LOCATION.get("home") else Path(LOCATION["home"])
+ASSETS_DIR = DATA_HOME / "data" / "assets"
 RUNTIME_FILE = HOME_DIR / "data" / "runtime.json"
+
+
+class _ConnectionError(Exception):
+    pass
+
+
+class _Response:
+    def __init__(self, status: int, headers, body: bytes):
+        self.status_code = status
+        self.headers = headers
+        self.content = body
+
+    @property
+    def ok(self) -> bool:
+        return 200 <= self.status_code < 400
+
+    @property
+    def text(self) -> str:
+        return self.content.decode("utf-8", errors="replace")
+
+    def json(self):
+        return json.loads(self.content.decode("utf-8"))
+
+
+def _multipart(data: dict | None, files: list) -> tuple[bytes, str]:
+    import uuid
+    boundary = f"----refboard{uuid.uuid4().hex}"
+    out = bytearray()
+    for k, v in (data or {}).items():
+        out += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{k}\"\r\n\r\n{v}\r\n").encode("utf-8")
+    for field, (name, content) in files:
+        out += (f"--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"{name}\"\r\n"
+                "Content-Type: application/octet-stream\r\n\r\n").encode("utf-8")
+        out += (content if isinstance(content, bytes) else content.read()) + b"\r\n"
+    out += f"--{boundary}--\r\n".encode("utf-8")
+    return bytes(out), f"multipart/form-data; boundary={boundary}"
+
+
+def _http(method: str, url: str, *, timeout: float = 30, headers: dict | None = None,
+          params: dict | None = None, json: dict | list | None = None, data: dict | None = None,
+          files: list | None = None) -> _Response:
+    """One HTTP request with `requests` when present, else the standard library (same behaviour)."""
+    import urllib.parse
+    # Percent-encode like requests does, so a wrong id such as `-p "Yeşil Gezegen"` gets the server's
+    # 404 message on both paths instead of a urllib InvalidURL traceback.
+    url = urllib.parse.quote(url, safe="!#$%&'()*+,/:;=?@[]~")
+    if requests is not None:
+        try:
+            r = requests.request(method, url, timeout=timeout, headers=headers, params=params,
+                                 json=json, data=data, files=files)
+        except requests.ConnectionError as e:
+            raise _ConnectionError(str(e)) from e
+        return _Response(r.status_code, r.headers, r.content)
+
+    import json as _json
+    import urllib.error
+    import urllib.request
+    if params:
+        url += ("&" if "?" in url else "?") + urllib.parse.urlencode(
+            {k: v for k, v in params.items() if v is not None}, doseq=True)
+    hdrs = dict(headers or {})
+    body = None
+    if files:
+        body, hdrs["Content-Type"] = _multipart(data, files)
+    elif json is not None:
+        body = _json.dumps(json, ensure_ascii=False).encode("utf-8")
+        hdrs["Content-Type"] = "application/json"
+    elif data:
+        body = urllib.parse.urlencode(data).encode("utf-8")
+        hdrs["Content-Type"] = "application/x-www-form-urlencoded"
+    req = urllib.request.Request(url, data=body, headers=hdrs, method=method)
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))  # the server is local: no proxy
+    try:
+        with opener.open(req, timeout=timeout) as r:
+            return _Response(r.status, r.headers, r.read())
+    except urllib.error.HTTPError as e:
+        return _Response(e.code, e.headers, e.read())
+    except (urllib.error.URLError, ConnectionError) as e:
+        raise _ConnectionError(str(e)) from e
 
 # Make Turkish output safe on cp1254/cp437 Windows consoles.
 for _s in (sys.stdout, sys.stderr):
@@ -50,13 +163,13 @@ def _resolve_base_url() -> str:
     if env_url:
         return env_url.rstrip("/")
     try:
-        info = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+        info = json.loads(RUNTIME_FILE.read_text(encoding="utf-8-sig"))
         url = (info.get("url") or "").strip().rstrip("/")
         if url:
             return url
     except Exception:
         pass
-    return "http://127.0.0.1:8765"
+    return (LOCATION.get("url") or "http://127.0.0.1:8765").strip().rstrip("/")
 
 
 BASE_URL = _resolve_base_url()
@@ -69,7 +182,7 @@ def _die(msg: str, code: int = 1):
 
 def _health_ok(url: str) -> bool:
     try:
-        r = requests.get(f"{url}/api/health", timeout=1.5)
+        r = _http("GET", f"{url}/api/health", timeout=1.5)
         return r.ok and r.json().get("app") == "refboard"
     except Exception:
         return False
@@ -79,6 +192,15 @@ def _current_server_target() -> tuple[Path, Path]:
     """Return (python_exe, app_dir) for the live version when installed, else this folder."""
     py = Path(sys.executable)
     app_dir = BASE_DIR
+    try:  # a copy in a skill folder: the server that wrote refboard.json
+        loc_app = Path(LOCATION["app_dir"]) if LOCATION.get("app_dir") else None
+        if loc_app and (loc_app / "server.py").exists():
+            app_dir = loc_app
+            loc_py = Path(LOCATION["python"]) if LOCATION.get("python") else None
+            if loc_py and loc_py.exists():
+                py = loc_py
+    except OSError:
+        pass
     cur_file = HOME_DIR / "current.txt"
     if HOME_DIR != BASE_DIR and cur_file.exists():
         cur = {}
@@ -103,6 +225,10 @@ def _start_server() -> None:
     """Starts server.py detached and waits until it answers (max ~15s)."""
     global BASE_URL
     exe_path, app_dir = _current_server_target()
+    if not (app_dir / "server.py").exists():
+        # A copy in a skill folder whose shell can't see the install folder: it can't start the server.
+        _die(f"RefBoard sunucusuna bağlanılamadı ({BASE_URL}) ve bu kopya sunucuyu başlatamıyor "
+             "(kurulum klasörü görünmüyor). Kullanıcıdan RefBoard uygulamasını açmasını isteyin.", 2)
     flags = 0
     if os.name == "nt":
         flags = 0x08000000 | 0x00000008  # CREATE_NO_WINDOW | DETACHED_PROCESS
@@ -195,7 +321,7 @@ def _detect_actor() -> str:
                 return actor
     # Agents that introduced themselves with `register` (see data/agent_registry.json).
     try:
-        reg = json.loads((HOME_DIR / "data" / "agent_registry.json").read_text(encoding="utf-8"))["agents"]
+        reg = json.loads((DATA_HOME / "data" / "agent_registry.json").read_text(encoding="utf-8"))["agents"]
         for exe in parents:
             for actor, rec in reg.items():
                 if rec.get("exe") and rec["exe"] == exe:
@@ -224,11 +350,16 @@ def _req(method: str, path: str, **kwargs) -> dict:
     for attempt in (0, 1):
         try:
             headers = {**kwargs.pop("headers", {}), "X-RefBoard-Client": f"cli:{ACTOR}"}
-            r = requests.request(method, f"{BASE_URL}{path}", timeout=timeout, headers=headers, **kwargs)
+            r = _http(method, f"{BASE_URL}{path}", timeout=timeout, headers=headers, **kwargs)
             break
-        except requests.ConnectionError:
+        except _ConnectionError:
             if attempt == 1 or os.environ.get("REFBOARD_URL"):
                 _die(f"RefBoard sunucusuna bağlanılamadı ({BASE_URL}).", 2)
+            if _health_ok(BASE_URL):
+                # The server is up: the connection dropped mid-request. Starting a second server or
+                # resending could apply a write twice, so stop and let the agent check.
+                _die(f"Bağlantı istek sırasında koptu ({method} {path}); sunucu çalışıyor. "
+                     "İşlem uygulanmış olabilir: tekrar etmeden önce durumu kontrol edin.", 2)
             _start_server()
     if not r.ok:
         detail = r.text
@@ -948,20 +1079,16 @@ def cmd_pin_sections(args):
 
 def cmd_import_file(args):
     """Local image files (e.g. renders or images an agent downloaded itself)."""
-    files_payload, handles = [], []
-    try:
-        for fp in args.files:
-            p = Path(fp)
-            if not p.exists():
-                _die(f"Dosya bulunamadı: {fp}")
-            fh = open(p, "rb")
-            handles.append(fh)
-            files_payload.append(("files", (p.name, fh)))
-        res = _req("POST", "/api/assets/upload", files=files_payload,
-                   data={"tags": ",".join(args.tags or [])}, timeout=120)
-    finally:
-        for fh in handles:
-            fh.close()
+    # Bytes, not open handles: if the first try starts the server, the retry must send the files again
+    # (a handle read once would be at its end and every image would arrive empty).
+    files_payload = []
+    for fp in args.files:
+        p = Path(fp)
+        if not p.exists():
+            _die(f"Dosya bulunamadı: {fp}")
+        files_payload.append(("files", (p.name, p.read_bytes())))
+    res = _req("POST", "/api/assets/upload", files=files_payload,
+               data={"tags": ",".join(args.tags or [])}, timeout=120)
     if args.json:
         return _emit(res)
     for r in res.get("uploaded") or []:

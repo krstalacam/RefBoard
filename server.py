@@ -1738,10 +1738,40 @@ def _python_exe() -> str:
     return str(exe)
 
 
-def _guide_text() -> str:
-    """AGENT_GUIDE.md with the real paths of this copy (they change with every update)."""
+def _server_url() -> str:
+    return f"http://127.0.0.1:{int(os.environ.get('REFBOARD_PORT', '8765'))}"
+
+
+def _guide_text(skill_dir: Path | None = None) -> str:
+    """AGENT_GUIDE.md with the real paths of this copy (they change with every update).
+    In a skill folder it also names the CLI copy that sits next to SKILL.md: some agents' shells
+    (sandboxes, packaged apps) can't see the install folder, but they always see their skills."""
     text = (BASE_DIR / "AGENT_GUIDE.md").read_text(encoding="utf-8")
-    return text.replace("{{PY}}", _python_exe()).replace("{{CLI}}", str(BASE_DIR / "refboard_cli.py"))
+    url = _server_url()
+    if skill_dir is not None:
+        fallback = (
+            "\n**If that fails with \"not found\" / \"not recognized\"** (some agent shells can't see the install "
+            "folder): don't search. Run the copy next to this SKILL.md with any Python 3 instead (standard library "
+            f"only; `py` instead of `python` if only that exists): `python \"{skill_dir / 'refboard_cli.py'}\" projects`, "
+            f"and write `python \"{skill_dir / 'refboard_cli.py'}\"` wherever this guide says `$PY $CLI`. "
+            f"No Python at all: the same API is served at {url} (`/api/health`, `/openapi.json`)."
+        )
+    else:
+        fallback = (
+            "\n**If that fails with \"not found\" / \"not recognized\"**: don't search; the same API is served at "
+            f"{url} (`/api/health`, `/openapi.json`)."
+        )
+    return (text.replace("{{FALLBACK}}", fallback)
+            .replace("{{PY}}", _python_exe()).replace("{{CLI}}", str(BASE_DIR / "refboard_cli.py")))
+
+
+def _skill_location() -> str:
+    """refboard.json next to the CLI copy in a skill folder: where the install lives (to start the
+    server and to read data files when the shell can see them) and the server address."""
+    return json.dumps({
+        "app": "refboard", "home": str(HOME_DIR), "app_dir": str(BASE_DIR),
+        "python": _python_exe(), "url": _server_url(),
+    }, ensure_ascii=False, indent=1) + "\n"
 
 
 def _guide_file() -> Path:
@@ -1771,8 +1801,28 @@ def _owns_skills() -> bool:
         return True
 
 
-def _skill_text() -> str:
-    return f"---\nname: {SKILL_NAME}\ndescription: {SKILL_DESCRIPTION}\n---\n\n{_guide_text()}"
+def _skill_text(skill_dir: Path) -> str:
+    return f"---\nname: {SKILL_NAME}\ndescription: {SKILL_DESCRIPTION}\n---\n\n{_guide_text(skill_dir)}"
+
+
+def _write_if_changed(path: Path, data: bytes) -> None:
+    """Atomic: an agent running the CLI copy mid-update sees the old file or the new one, never half."""
+    if path.exists() and path.read_bytes() == data:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    try:
+        for attempt in range(20):  # another program (the agent) may be reading it
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                if attempt == 19:
+                    raise
+                time.sleep(0.05)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 SKILL_SYNC_LOCK = threading.Lock()
@@ -1796,7 +1846,8 @@ def _skill_states() -> dict[str, dict]:
 
 
 def _sync_skills_locked() -> dict[str, dict]:
-    want = _skill_text()
+    cli = (BASE_DIR / "refboard_cli.py").read_bytes()
+    location = _skill_location().encode("utf-8")
     out = {}
     for name, t in _skill_targets().items():
         path = t["path"]
@@ -1804,16 +1855,10 @@ def _sync_skills_locked() -> dict[str, dict]:
             out[name] = {"state": "absent", "path": str(path), "label": t["label"]}
             continue
         try:
-            if not path.exists() or path.read_text(encoding="utf-8") != want:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                for attempt in range(20):  # another program (the agent) may be reading it
-                    try:
-                        path.write_text(want, encoding="utf-8")
-                        break
-                    except PermissionError:
-                        if attempt == 19:
-                            raise
-                        time.sleep(0.05)
+            # SKILL.md is written last: an agent that sees the new text also finds the new CLI copy.
+            _write_if_changed(path.parent / "refboard_cli.py", cli)
+            _write_if_changed(path.parent / "refboard.json", location)
+            _write_if_changed(path, _skill_text(path.parent).encode("utf-8"))
             out[name] = {"state": "ok", "path": str(path), "label": t["label"]}
         except Exception as e:
             out[name] = {"state": "error", "path": str(path), "label": t["label"], "error": str(e)}

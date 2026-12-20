@@ -13,6 +13,7 @@ Every other command has the same shape: `"{{PY}}" "{{CLI}}" <command> …`.
 In PowerShell put `&` in front: `& "{{PY}}" "{{CLI}}" projects`.
 Below, `$PY $CLI` is short for these two paths: write the full paths, or define them first in the same
 PowerShell command (`$PY = "{{PY}}"; $CLI = "{{CLI}}"; & $PY $CLI projects`) — variables don't carry over to the next command.
+{{FALLBACK}}
 
 Board commands need `-p <project_id>`. `projects` lists projects, most recently used first, and marks the one open in the app ("this board" = that one).
 

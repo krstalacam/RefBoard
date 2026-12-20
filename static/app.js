@@ -644,6 +644,7 @@
     syncVirtualAssetLayout(false);
     scheduleVisibleAssetPages(0);
     syncBoardMedia();
+    flushPendingBoardSync();
   }
 
   // --- THEME (First run follows OS theme; manual choice persists across OS theme changes) ---
@@ -755,7 +756,10 @@
         state.board = mergeBoards(state.baseBoard, state.board, fresh.board);
         state.boardRev = fresh.rev;
         res = await put(state.board);
-        renderAll();
+        // Mid-drag the dragged nodes carry a translate() for the move while it.x/y already hold it:
+        // rendering now would draw them twice as far. Render when the drag / note edit ends.
+        if (dragOp || state.editingNoteId) state.renderAfterBusy = true;
+        else renderAll();
         toast("Ajan değişiklikleriyle birleştirildi", "info", 1800);
       }
       // Base = exactly what the server now has (edits made during the request stay "mine").
@@ -775,6 +779,8 @@
     } finally {
       state.saving = false;
     }
+    // An agent's board event that arrived while we were saving was parked: apply it now.
+    flushPendingBoardSync();
   }
 
   // Closing the window: send any pending edit right away (keepalive survives page teardown).
@@ -901,10 +907,23 @@
       await saveBoardNow();
     } else if (await loadBoard(project, true, { skipIf: () => state.isDirty || isUiBusyForSync(project), keepSelection: true })) {
       toast("Pano güncellendi", "success", 1800);
+    } else if (state.activeProjectId === project) {
+      // The user started a drag/edit while we fetched: the load was skipped, so park the revision
+      // again (the end of that drag/edit flushes it) instead of losing the agent's change.
+      const want = typeof expectedRev === "number" ? expectedRev : (state.boardRev || 0) + 1;
+      if (state.boardRev == null || want > state.boardRev) pendingBoardSyncRev = Math.max(pendingBoardSyncRev, want);
     }
   }
 
   function flushPendingBoardSync() {
+    if (state.renderAfterBusy && !dragOp && !state.editingNoteId) {
+      state.renderAfterBusy = false;
+      renderAll();
+    }
+    if (state.pollAfterBusy && !isUiBusyForSync(state.activeProjectId)) {
+      state.pollAfterBusy = false;
+      pollRevOnce();
+    }
     if (!pendingBoardSyncRev) return;
     if (state.boardRev != null && pendingBoardSyncRev <= state.boardRev) {
       pendingBoardSyncRev = 0;
@@ -950,7 +969,11 @@
         sseHasOpenedOnce = true;
         sseConnected = true;
         if (!state.online) setOnline(true);
-        if (isReconnect) pollRevOnce();
+        if (isReconnect) {
+          // Changes made while we were disconnected: check now, or when the user's drag ends.
+          if (canvasMoving || dragOp || drawerResizeOp || libThumbDrag) state.pollAfterBusy = true;
+          else pollRevOnce();
+        }
       };
       es.onmessage = (ev) => {
         if (!ev.data) return;
@@ -984,6 +1007,12 @@
       };
       es.onerror = () => {
         sseConnected = false;
+        if (es.readyState === EventSource.CLOSED && eventSource === es) {
+          // The browser gave up (e.g. an error page while the server restarts for an update):
+          // it won't retry by itself, so open a new stream; the 15 s poll covers the gap.
+          eventSource = null;
+          setTimeout(() => { if (!eventSource && !document.hidden) connectEvents(); }, 3000);
+        }
         clearTimeout(sseOfflineTimer);
         sseOfflineTimer = setTimeout(() => {
           if (!sseConnected && !document.hidden) pollRevOnce();
@@ -2055,7 +2084,7 @@
           if (img) {
             mediaIO?.unobserve(img);
             boardMedia.delete(img);
-            if (img.tagName === "VIDEO") img.pause();
+            releaseVideo(img);
             delete img.dataset.pendingSrc;
           }
           div.remove();
@@ -2137,7 +2166,7 @@
       if (media) {
         mediaIO?.unobserve(media);
         boardMedia.delete(media);
-        if (media.tagName === "VIDEO") media.pause();
+        releaseVideo(media);
         delete media.dataset.pendingSrc;
       }
       staleDiv.remove();
@@ -2252,6 +2281,14 @@
     if (newNodes.childNodes.length) el.notesLayer.appendChild(newNodes);
     for (const stale of existing.values()) stale.remove();
     scheduleSelectionSync();
+  }
+
+  // A <video> taken off the board: pausing alone keeps its decoder and buffer until GC.
+  function releaseVideo(media) {
+    if (!media || media.tagName !== "VIDEO") return;
+    media.pause();
+    media.removeAttribute("src");
+    media.load();
   }
 
   function cleanupAssetCard(card) {
@@ -2693,6 +2730,7 @@
       if (el.assetScrollTip) el.assetScrollTip.classList.add("hidden");
       try { el.assetScrollbar.releasePointerCapture(pid); } catch (_) {}
       scheduleVisibleAssetPages(0);
+      flushPendingBoardSync();
     };
     el.assetScrollbar.addEventListener("pointerup", finishThumbDrag);
     el.assetScrollbar.addEventListener("pointercancel", finishThumbDrag);
