@@ -799,25 +799,6 @@ class RefBoardForm : Form {
                 ToggleFullscreen();
                 return;
             }
-            if (msg == "toggle_topmost") {
-                this.BeginInvoke(new Action(() => {
-                    try {
-                        this.TopMost = !this.TopMost;
-                        string flag = this.TopMost ? "true" : "false";
-                        this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnTopMostChanged && window.__refboardOnTopMostChanged(" + flag + ", false);");
-                    } catch { }
-                }));
-                return;
-            }
-            if (msg == "query_topmost") {
-                this.BeginInvoke(new Action(() => {
-                    try {
-                        string flag = this.TopMost ? "true" : "false";
-                        this.webView.CoreWebView2.ExecuteScriptAsync("window.__refboardOnTopMostChanged && window.__refboardOnTopMostChanged(" + flag + ", true);");
-                    } catch { }
-                }));
-                return;
-            }
             if (msg != null && msg.StartsWith("open_external:")) {
                 OpenExternal(msg.Substring("open_external:".Length).Trim());
                 return;

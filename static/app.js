@@ -125,7 +125,6 @@
 
     btnOpenImport: $("btnOpenImport"),
     btnExportMenu: $("btnExportMenu"),
-    btnAlwaysOnTop: $("btnAlwaysOnTop"),
     btnExportFullPng: $("btnExportFullPng"),
     btnBoardMenu: $("btnBoardMenu"),
     boardMenuPopover: $("boardMenuPopover"),
@@ -5538,16 +5537,6 @@
     e.stopPropagation();
     openExportFoldersModal();
   };
-  if (el.btnAlwaysOnTop && window.chrome?.webview) {
-    el.btnAlwaysOnTop.classList.remove("hidden");
-    el.btnAlwaysOnTop.onclick = () => window.chrome.webview.postMessage("toggle_topmost");
-    window.__refboardOnTopMostChanged = (on, silent) => {
-      el.btnAlwaysOnTop.classList.toggle("active", !!on);
-      el.btnAlwaysOnTop.title = on ? "Üstte Sabitlemeyi Kapat (Her Zaman Üstte Açık)" : "Her Zaman Üstte Tut";
-      if (!silent) toast(on ? "Pencere üstte sabitlendi" : "Üstte sabitleme kapatıldı", "info", 1400);
-    };
-    try { window.chrome.webview.postMessage("query_topmost"); } catch (_) {}
-  }
   el.btnBoardMenu.onclick = (e) => {
     e.stopPropagation();
     const open = el.boardMenuPopover.classList.contains("hidden");
