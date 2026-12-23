@@ -31,10 +31,18 @@ RefBoard then installs and updates its skill there. Claude Code, Gemini CLI, Cod
    - Library browse: `assets --all --sheet-size 25 [--page N]` (paginated 5×5 sheets with ratio & palette), `--unused`, `--used`, `--dupes`
 3. One `batch` (atomic; `--dry-run` checks schema + lint without saving). End each frame with `pack_frame` + `"fit":true` (automatically reflows overlapping frames below), or finish with `layout_frames`.
 4. Only set `is_primary: true` when the user explicitly asks for a primary/hero reference.
-5. Check visually with `snapshot -p <id>` (use `--no-labels` for clean aesthetic review) or `board --brief -p <id>` for lightweight layout checks.
+5. Then do the check loop below before you answer.
+
+## Check, fix, check again (required after every layout change)
+Never tell the user it is done from the command output alone; look at the result yourself.
+1. `snapshot -p <id>` and **open the PNG** (it also prints the lint warnings). For a small edit, `view <changed ids…>` or `view --region x,y,w,h` is enough.
+2. Fix every lint warning about something you placed (exact `dx`/`dy` are printed; usually `pack_frame` + `"fit":true`, then `layout_frames`).
+3. Judge the picture, not only the numbers: does each image fit its frame's title and what the user asked, is anything a duplicate, cropped, watermarked or unreadably small, is one frame crowded and another nearly empty, does any note or arrow cover a picture? Replace or move what is wrong.
+4. Look again after fixing. Stop when lint is clean and nothing looks wrong, at most 3 rounds; if something still remains, say what it is.
+Things the user placed are theirs: report problems there, don't rearrange them unasked. Text-only edits and marks (rename, note text, like/dislike) need no snapshot.
 
 ## Follow-ups while chatting with the user
-Don't re-run `board`/`snapshot` every turn — the ids you created are in your context.
+Don't re-run `board`/`snapshot` on turns where you changed nothing — the ids you created are in your context.
 - "this image", "I changed/selected it", "how does it look?" → run `changes -p <id> --view` first (`changes` = user steps since your last action + app selection; `history` = full log).
 - Find items by visual state (grayscale, flipped, primary, note, feedback) → `board -p <id> --where grayscale` or `items -p <id> --grayscale --flip-x --feedback reject`.
 - Look closely at anything: `view <id…>`, `view sel`, `view --region x,y,w,h` (`--max-dim 600` = cheaper).
