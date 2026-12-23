@@ -999,6 +999,8 @@
           if (msg.projects_rev != null && state.projectsRev != null && msg.projects_rev !== state.projectsRev) {
             syncProjectsFromServer().catch(() => {});
           }
+        } else if (msg.type === "show") {
+          showProject(msg.project_id).catch(() => {});
         } else if (msg.type === "agent") {
           if (!msg.project_id || msg.project_id === state.activeProjectId) {
             showAgentBanner(msg.agent);
@@ -1373,6 +1375,18 @@
       renderAssetFilterChips();
       await loadBoard(target);
     }
+  }
+
+  // Switches the open window to a board another program asked for; unsaved edits are saved first.
+  async function showProject(projectId) {
+    if (!projectId || projectId === state.activeProjectId) return;
+    if (!state.projects.some((p) => p.id === projectId)) await syncProjectsFromServer();
+    if (!state.projects.some((p) => p.id === projectId)) return;
+    if (state.isDirty) await saveBoardNow();
+    state.activeProjectId = projectId;
+    renderProjectList();
+    await loadBoard(projectId);
+    requestAnimationFrame(() => fitAll());
   }
 
   function renderProjectList() {

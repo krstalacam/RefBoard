@@ -3005,6 +3005,7 @@ def api_get_selection(project_id: str):
 
 class UiStateRequest(BaseModel):
     last_project_id: str
+    show: bool = False  # another program (Studio) asks the open window to switch to this board
 
 
 @app.put("/api/ui-state")
@@ -3021,6 +3022,8 @@ def api_set_ui_state(req: UiStateRequest):
         st = _read_json(UI_STATE_FILE, {})
         st["last_project_id"] = req.last_project_id
         _atomic_write_json(UI_STATE_FILE, st)
+    if req.show and any(p["id"] == req.last_project_id for p in load_projects()):
+        _notify_clients("show", project_id=req.last_project_id)
     return {"ok": True}
 
 
