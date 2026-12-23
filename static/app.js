@@ -5338,7 +5338,17 @@
     if (window.chrome && window.chrome.webview) window.chrome.webview.postMessage("apply_update");
     else toast("RefBoard'u kapatıp açınca güncelleme kurulur", "info", 4000);
   });
-  refreshUpdate();
+  // The server can outlive the window (Studio or an agent started it), so its own start-up check may be
+  // hours old: opening the window or "Hakkında" looks again when the last look is not fresh.
+  async function refreshUpdateNow(maxAgeS) {
+    await refreshUpdate();
+    const u = lastUpdate;
+    if (!u || !u.installed || u.state === "checking" || u.state === "downloading") return;
+    if (!u.checked_at || Date.now() / 1000 - u.checked_at < maxAgeS) return; // 0: the server's first check is on its way
+    try { await api("/api/update/check", { method: "POST" }); } catch (_) { return; }
+    await refreshUpdate();
+  }
+  refreshUpdateNow(10 * 60);
   setInterval(refreshUpdate, 5 * 60 * 1000);
 
   // ---- About window: version, update state, where things live ----
@@ -5382,11 +5392,7 @@
     closeTopPopovers();
     $("aboutModal").classList.remove("hidden");
     if (lastUpdate) renderAbout(lastUpdate);
-    refreshUpdate().then(() => {
-      if (lastUpdate && lastUpdate.installed && !lastUpdate.checked_at && lastUpdate.state === "idle") {
-        api("/api/update/check", { method: "POST" }).then(renderAbout).catch(() => {});
-      }
-    });
+    refreshUpdateNow(60);
     clearInterval(aboutPoll);
     aboutPoll = setInterval(() => {
       if ($("aboutModal").classList.contains("hidden")) { clearInterval(aboutPoll); return; }
