@@ -488,6 +488,7 @@ class RefBoardForm : Form {
     }
 
     private static bool IsRefBoardHealthy(int port) {
+        if (!Install.IsListening(port)) return false;
         try {
             var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/health");
             req.Timeout = 800;
@@ -574,9 +575,8 @@ class RefBoardForm : Form {
             }
         } catch { }
 
-        for (int i = 0; i < 250; i++) {
+        for (var waited = Stopwatch.StartNew(); waited.ElapsedMilliseconds < 30000; Thread.Sleep(15)) {
             if (IsRefBoardHealthy(activePort)) return;
-            Thread.Sleep(40);
         }
     }
 

@@ -260,7 +260,19 @@ static class Install {
         int port = ((IPEndPoint)t.LocalEndpoint).Port; t.Stop(); return port;
     }
 
+    // Windows refuses a connection to a closed loopback port only after ~2 s, so an HTTP request to a server that is
+    // still starting always burns its whole timeout. A bare socket answers in a few ms when the port is open.
+    public static bool IsListening(int port) {
+        using (var probe = new System.Net.Sockets.TcpClient()) {
+            try {
+                IAsyncResult attempt = probe.BeginConnect("127.0.0.1", port, null, null);
+                return attempt.AsyncWaitHandle.WaitOne(150) && probe.Connected;
+            } catch { return false; }
+        }
+    }
+
     public static string Health(int port) {
+        if (!IsListening(port)) return "";
         try {
             var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:" + port + "/api/health");
             req.Timeout = 1000;

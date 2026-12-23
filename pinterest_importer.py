@@ -18,8 +18,19 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlparse
 
-import requests
 from PIL import Image
+
+
+class _LazyRequests:
+    """`requests` takes ~0.3 s to import and is only needed for the first download; the app opens without it."""
+
+    def __getattr__(self, name: str):
+        import requests as module
+        globals()["requests"] = module
+        return getattr(module, name)
+
+
+requests = _LazyRequests()
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
